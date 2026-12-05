@@ -1,0 +1,46 @@
+name: Skyski all-in-one Docker zero-config acceptance
+on:
+  push:
+    branches: [develop]
+    paths:
+      - 'dockerfile/skyski.dockerfile'
+      - 'dockerfile/skyski-all-in-one.cjs'
+      - 'dockerfile/test-skyski-all-in-one.py'
+      - '.github/workflows/skyski-all-in-one.yml'
+      - 'panel/**'
+      - 'daemon/**'
+      - 'frontend/**'
+      - 'common/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  all-in-one:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build single Linux amd64 image
+        run: docker build --platform linux/amd64 -f dockerfile/skyski.dockerfile --target all-in-one -t skyskitown/mcsmanager:v10.22.2-skyski .
+      - name: Real zero-config boot and persistence
+        run: python3 dockerfile/test-skyski-all-in-one.py
+      - name: Export and reload actual image
+        run: |
+          set -euo pipefail
+          mkdir dist
+          docker save skyskitown/mcsmanager:v10.22.2-skyski | gzip -n > dist/mcsmanager-v10.22.2-skyski-all-in-one-linux-amd64-docker.tar.gz
+          git rev-parse HEAD > dist/ALL-IN-ONE-SOURCE.txt
+          docker image inspect --format '{{.Id}}' skyskitown/mcsmanager:v10.22.2-skyski > dist/ALL-IN-ONE-IMAGE-ID.txt
+          (cd dist && sha256sum *.tar.gz ALL-IN-ONE-*.txt > ALL-IN-ONE-SHA256SUMS.txt)
+          docker image rm skyskitown/mcsmanager:v10.22.2-skyski
+          docker load -i dist/*.tar.gz
+          docker image inspect --format '{{.Id}}' skyskitown/mcsmanager:v10.22.2-skyski | diff - dist/ALL-IN-ONE-IMAGE-ID.txt
+          (cd dist && sha256sum -c ALL-IN-ONE-SHA256SUMS.txt)
+          python3 dockerfile/test-skyski-all-in-one.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: all-in-one-docker-candidate
+          path: dist/
+          if-no-files-found: error

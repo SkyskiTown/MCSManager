@@ -46,3 +46,27 @@ ENV MCSM_SKYSKI_SIDE=daemon MCSM_INSTANCES_BASE_PATH=/opt/mcsmanager/daemon/data
 ENTRYPOINT ["node","/opt/mcsmanager/start.cjs"]
 CMD ["app.js"]
 EXPOSE 24444
+
+# Single-container distribution for Docker management GUIs. Separate services above remain unchanged.
+FROM daemon AS all-in-one
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends tini && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt/mcsmanager
+COPY --from=builder --chown=1000:1000 /bundle/web/ /opt/mcsmanager/web/
+COPY dockerfile/skyski-all-in-one.cjs /opt/mcsmanager/all-in-one.cjs
+RUN set -eu; \
+    mkdir -p /data/web/data /data/web/logs /data/daemon/data /data/daemon/logs; \
+    for side in web daemon; do \
+      rmdir "/opt/mcsmanager/$side/data" "/opt/mcsmanager/$side/logs" 2>/dev/null || test "$side" = web; \
+      ln -s "/data/$side/data" "/opt/mcsmanager/$side/data"; \
+      ln -s "/data/$side/logs" "/opt/mcsmanager/$side/logs"; \
+    done; \
+    chown -R 1000:1000 /data
+USER 1000:1000
+ENV MCSM_SKYSKI_SIDE=all-in-one HOME=/tmp MCSM_SKYSKI_NETWORK=bridge
+VOLUME ["/data"]
+EXPOSE 23333
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/usr/bin/tini","--","node","/opt/mcsmanager/all-in-one.cjs"]
+CMD []
+HEALTHCHECK --interval=15s --timeout=4s --start-period=45s CMD node -e 'const h=require("node:http");h.get("http://127.0.0.1:23333/api/auth/status",r=>{r.resume();process.exit([200,403].includes(r.statusCode)?0:1)}).on("error",()=>process.exit(1))'
