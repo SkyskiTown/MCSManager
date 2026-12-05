@@ -34,8 +34,11 @@ router.get(
     try {
       const daemonId = String(ctx.query.daemonId);
       const instanceUuid = String(ctx.query.uuid);
-      if (!isHaveInstanceByUuid(getUserUuid(ctx), daemonId, instanceUuid))
-        throw new Error($t("TXT_CODE_permission.forbidden"));
+      if (!isHaveInstanceByUuid(getUserUuid(ctx), daemonId, instanceUuid)) {
+        ctx.status = 403;
+        ctx.body = $t("TXT_CODE_permission.forbidden");
+        return;
+      }
       const remoteService = RemoteServiceSubsystem.getInstance(daemonId);
       const result = await new RemoteRequest(remoteService).request("instance/detail", {
         instanceUuid

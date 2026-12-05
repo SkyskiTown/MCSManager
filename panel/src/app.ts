@@ -16,6 +16,7 @@ import Storage from "./app/common/storage/sys_storage";
 import { DataPlaneMode } from "./app/entity/setting";
 import { $t } from "./app/i18n";
 import { mountRouters } from "./app/index";
+import skyskiGateway from "./app/middleware/skyski_gateway";
 import { preCheckMiddleware } from "./app/middleware/precheck";
 import { middleware as protocolMiddleware } from "./app/middleware/protocol";
 import { logger } from "./app/service/log";
@@ -23,6 +24,7 @@ import SystemRemoteService from "./app/service/remote_service";
 import SystemUser from "./app/service/user_service";
 import versionAdapter from "./app/service/version_adapter";
 import { initSystemConfig, systemConfig } from "./app/setting";
+import { handleManagedFile } from "./app/service/skyski_files";
 import ProxyDataPlane from "./app/service/proxy_data_plane";
 import SocketService from "./app/service/socket_service";
 import {
@@ -161,6 +163,12 @@ _  /  / / / /___  ____/ /_  /  / / / /_/ /_  / / / /_/ /_  /_/ //  __/  /
   // for `stream.pipeline`. In direct mode (default) all requests fall through
   // to the normal Koa pipeline — zero behavior change.
   app.use(async (ctx, next) => {
+    if (process.env.SKYSKI_MCSM_GATEWAY_KEY && ProxyDataPlane.matchRequest(ctx.method, ctx.path)) {
+      if (process.env.SKYSKI_MCSM_FILES_ENABLED === "1") { await handleManagedFile(ctx); return; }
+      ctx.status = 403;
+      ctx.body = "Console data-plane access is not enabled";
+      return;
+    }
     if (
       systemConfig?.dataPlane === DataPlaneMode.Proxy &&
       ProxyDataPlane.matchRequest(ctx.method, ctx.path)
@@ -237,6 +245,7 @@ _  /  / / / /___  ____/ /_  /  / / / /_/ /_  / / / /_/ /_  /_/ //  __/  /
   // HTTP response compression
   systemConfig?.gzip && app.use(compress({ threshold: 1024 }));
 
+  app.use(skyskiGateway);
   app.use(protocolMiddleware);
   app.use(
     koaStatic(path.join(process.cwd(), "public"), {

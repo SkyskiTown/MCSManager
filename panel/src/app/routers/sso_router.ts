@@ -181,9 +181,16 @@ router.get(
 
       logger.info(`[SSO] Callback received for sub: ${sub}`);
 
+      if (process.env.SKYSKI_MCSM_GATEWAY_KEY && ctx.state.skyskiSubject !== sub) {
+        throw new Error("Console identity mismatch");
+      }
+
       // Check if user is already bound
       const existingUser = userSystem.getUserBySsoSub(sub);
       if (existingUser) {
+        if (process.env.SKYSKI_MCSM_GATEWAY_KEY && (!existingUser.ssoBound || existingUser.permission < 1)) {
+          throw new Error("Console account is disabled or unbound");
+        }
         loginSuccess(ctx, existingUser.userName);
         operationLogger.info("user_login", {
           operator_ip: ctx.ip,
@@ -195,6 +202,10 @@ router.get(
         return;
       }
 
+      if (process.env.SKYSKI_MCSM_GATEWAY_KEY) {
+        redirectToFrontend(ctx, "#/login?sso_error=console_account_unbound");
+        return;
+      }
       // Not bound yet - redirect to bind page
       ctx.session!["ssoBindSub"] = sub;
       ctx.session!["ssoBindTimestamp"] = Date.now();

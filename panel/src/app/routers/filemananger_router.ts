@@ -14,6 +14,7 @@ import { isHaveInstanceByUuid, isTopPermissionByUuid } from "../service/permissi
 import RemoteRequest from "../service/remote_command";
 import RemoteServiceSubsystem from "../service/remote_service";
 import { systemConfig } from "../setting";
+import { bindFileToken } from "../service/skyski_files";
 import GatewayToken from "../service/gateway_token";
 import { browserFacingAddr } from "../service/proxy_addr";
 
@@ -491,6 +492,7 @@ router.all(
         instance_name: await getInstanceNameSafely(daemonId, instanceUuid),
         file: fileName
       });
+      if (process.env.SKYSKI_MCSM_GATEWAY_KEY && (process.env.SKYSKI_MCSM_FILES_ENABLED !== "1" || systemConfig?.dataPlane !== DataPlaneMode.Proxy)) { ctx.status=403; ctx.body="Managed file transfers are disabled"; return; }
       if (systemConfig?.dataPlane === DataPlaneMode.Proxy) {
         const token = GatewayToken.issueProxyToken({
           daemonId,
@@ -499,9 +501,10 @@ router.all(
           target: fileName,
           ttlSec: 120
         });
+        bindFileToken(ctx.req, token, getUserUuid(ctx), daemonId, instanceUuid, "download");
         ctx.body = {
           password: token,
-          addr: browserFacingAddr(ctx),
+          addr: process.env.SKYSKI_MCSM_GATEWAY_KEY ? process.env.SKYSKI_MCSM_GATEWAY_HOST : browserFacingAddr(ctx),
           remoteMappings: []
         };
         return;
@@ -545,6 +548,7 @@ router.all(
         daemon_id: daemonId,
         instance_name: await getInstanceNameSafely(daemonId, instanceUuid)
       });
+      if (process.env.SKYSKI_MCSM_GATEWAY_KEY && (process.env.SKYSKI_MCSM_FILES_ENABLED !== "1" || systemConfig?.dataPlane !== DataPlaneMode.Proxy)) { ctx.status=403; ctx.body="Managed file transfers are disabled"; return; }
       if (systemConfig?.dataPlane === DataPlaneMode.Proxy) {
         const token = GatewayToken.issueProxyToken({
           daemonId,
@@ -553,9 +557,10 @@ router.all(
           target: uploadDir,
           ttlSec: 120
         });
+        bindFileToken(ctx.req, token, getUserUuid(ctx), daemonId, instanceUuid, "upload");
         ctx.body = {
           password: token,
-          addr: browserFacingAddr(ctx),
+          addr: process.env.SKYSKI_MCSM_GATEWAY_KEY ? process.env.SKYSKI_MCSM_GATEWAY_HOST : browserFacingAddr(ctx),
           remoteMappings: []
         };
         return;

@@ -1,6 +1,7 @@
 import http from "http";
 import { Server, Socket } from "socket.io";
 import { logger } from "./log";
+import { authorizeSocket, bindManagedSocket } from "./skyski_socket";
 import { TerminalBridge } from "./terminal_bridge";
 import { systemConfig } from "../setting";
 
@@ -11,6 +12,8 @@ export default class SocketService {
   public static setUpSocketIO(httpServer: http.Server) {
     const io = new Server(httpServer, {
       path: "/socket.io",
+      transports: process.env.SKYSKI_MCSM_GATEWAY_KEY && process.env.SKYSKI_MCSM_SOCKET_ENABLED === "1" ? ["websocket"] : ["polling", "websocket"],
+      allowRequest: (req, callback) => { authorizeSocket(req).then(ok => callback(null, ok), () => callback(null, false)); },
       cors: {
         // temporary
         origin: "*",
@@ -28,7 +31,8 @@ export default class SocketService {
       // Harmless in direct mode: no browser connects to /socket.io in direct
       // mode (the panel returns the daemon addr), and a stray browser would
       // be rejected by verifyProxyToken (no valid token).
-      TerminalBridge.bindBrowserConnection(socket);
+      if (process.env.SKYSKI_MCSM_GATEWAY_KEY) bindManagedSocket(socket);
+      else TerminalBridge.bindBrowserConnection(socket);
       // When the user Websocket is disconnected, delete from the Socket list and release some resources
       socket.on("disconnect", () => {
         this.socketsMap.delete(socket.id);

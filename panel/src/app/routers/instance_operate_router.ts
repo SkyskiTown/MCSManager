@@ -20,6 +20,7 @@ import RemoteRequest, {
 } from "../service/remote_command";
 import RemoteServiceSubsystem from "../service/remote_service";
 import { systemConfig } from "../setting";
+import { bindStreamToken } from "../service/skyski_socket";
 import GatewayToken from "../service/gateway_token";
 import { browserFacingAddr } from "../service/proxy_addr";
 
@@ -247,6 +248,7 @@ router.post(
       const instanceUuid = String(ctx.query.uuid);
       const remoteService = RemoteServiceSubsystem.getInstance(daemonId);
       if (!remoteService) throw new Error($t("TXT_CODE_dd559000") + ` Daemon ID: ${daemonId}`);
+      if (process.env.SKYSKI_MCSM_GATEWAY_KEY && (process.env.SKYSKI_MCSM_SOCKET_ENABLED !== "1" || systemConfig?.dataPlane !== DataPlaneMode.Proxy)) { ctx.status=403; ctx.body="Managed terminal is disabled"; return; }
       if (systemConfig?.dataPlane === DataPlaneMode.Proxy) {
         const token = GatewayToken.issueProxyToken({
           daemonId,
@@ -255,9 +257,10 @@ router.post(
           target: instanceUuid,
           ttlSec: 300
         });
+        bindStreamToken(ctx.req, token, getUserUuid(ctx), daemonId, instanceUuid);
         ctx.body = {
           password: token,
-          addr: browserFacingAddr(ctx),
+          addr: process.env.SKYSKI_MCSM_GATEWAY_KEY ? process.env.SKYSKI_MCSM_GATEWAY_HOST : browserFacingAddr(ctx),
           prefix: "",
           remoteMappings: []
         };
