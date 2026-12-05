@@ -132,11 +132,14 @@ export function useTerminal() {
       socket?.emit("stream/auth", {
         data: { password }
       });
-      isConnect.value = true;
+      // Transport connection is not stream authorization.
+      isReady.value = false;
+      isConnect.value = false;
     });
 
     socket.on("connect_error", (error) => {
       console.error("[Socket.io] Connect error: ", addr, error);
+      isReady.value = false;
       isConnect.value = false;
       events.emit("error", error);
     });
@@ -152,17 +155,22 @@ export function useTerminal() {
     socket.on("stream/auth", (packet) => {
       const data = packet.data;
       if (data === true) {
-        socket?.emit("stream/detail", {});
-        events.emit("connect");
         isReady.value = true;
+        isConnect.value = true;
+        socket?.emit("stream/detail", {});
+        socket?.emit("stream/resize", { data: cachedSize });
+        events.emit("connect");
       } else {
+        isReady.value = false;
+        isConnect.value = false;
         events.emit("error", new Error("Stream/auth error!"));
       }
     });
 
     socket.on("reconnect", () => {
       console.warn("[Socket.io] reconnect:", addr);
-      isConnect.value = true;
+      isReady.value = false;
+      isConnect.value = false;
       socket?.emit("stream/auth", {
         data: { password }
       });
@@ -172,6 +180,7 @@ export function useTerminal() {
       if (!isManualDisconnect) {
         console.warn("[Socket.io] disconnect:", addr);
       }
+      isReady.value = false;
       isConnect.value = false;
       events.emit("disconnect");
     });
@@ -192,7 +201,7 @@ export function useTerminal() {
       w,
       h
     };
-    socket?.emit("stream/resize", {
+    if (socket?.connected && isReady.value) socket.emit("stream/resize", {
       data: cachedSize
     });
   };
@@ -280,7 +289,8 @@ export function useTerminal() {
     const ctrlCTimeThreshold = 500;
 
     function sendInput(data: string) {
-      socket?.emit("stream/write", {
+      if (!socket?.connected || !isReady.value) return;
+      socket.emit("stream/write", {
         data: { input: data }
       });
     }
@@ -352,7 +362,7 @@ export function useTerminal() {
 
   const sendCommand = (command: string) => {
     setHistory(command);
-    if (!socket?.connected) throw new Error(t("TXT_CODE_74443c8f"));
+    if (!socket?.connected || !isReady.value) throw new Error(t("TXT_CODE_74443c8f"));
     socket.emit("stream/input", {
       data: {
         command
@@ -363,7 +373,7 @@ export function useTerminal() {
   let statusQueryTask: NodeJS.Timeout;
   onMounted(() => {
     statusQueryTask = setInterval(() => {
-      if (socket?.connected) socket?.emit("stream/detail", {});
+      if (socket?.connected && isReady.value) socket.emit("stream/detail", {});
     }, 1000);
   });
 

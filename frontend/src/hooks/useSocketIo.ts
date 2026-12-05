@@ -21,6 +21,7 @@ export function makeSocketIo(addr: string, prefix?: string) {
   return io(parseForwardAddress(addr, "ws"), {
     path: prefix + "/socket.io",
     multiplex: false,
+    ...(new URL(parseForwardAddress(addr, "ws")).host === window.location.host ? { transports: ["websocket"] } : {}),
     reconnectionDelayMax: 1000 * 10,
     timeout: 1000 * 30,
     reconnection: true,

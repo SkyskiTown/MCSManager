@@ -1,0 +1,45 @@
+name: Console adapter source regression
+on:
+  push:
+    branches: [develop]
+  pull_request:
+    branches: [develop]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  adapter:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install locked dependencies
+        run: |
+          npm ci --ignore-scripts
+          npm ci --prefix common
+          npm run build --prefix common
+          npm ci --prefix daemon
+          npm ci --prefix panel
+          npm ci --prefix frontend
+      - name: Managed chunk regression
+        working-directory: daemon
+        run: npm test -- src/service/skyski_chunk_guard.test.ts
+      - name: Docker lifecycle regression
+        working-directory: daemon
+        env:
+          MCSM_DOCKER_RESTART_TEST: '0'
+        run: |
+          docker info --format '{{.ServerVersion}}'
+          docker pull node:22-alpine
+          docker run --rm --network none node:22-alpine node --version
+          npm test -- src/service/__test__/docker_process_service.reconnect.test.ts src/service/__test__/docker_process_service.state.test.ts
+      - name: Build native applications
+        run: |
+          BUNDLE=1 npm run build --prefix daemon
+          BUNDLE=1 npm run build --prefix panel
+          npm run build --prefix frontend

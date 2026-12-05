@@ -73,9 +73,13 @@ const instanceTypeText = computed(
 
 const { execute: requestOpenInstance, isLoading: isOpenInstanceLoading } = openInstance();
 
-let checkRunningTimer: NodeJS.Timeout;
-const toOpenInstance = async () => {
+let checkRunningTimer: NodeJS.Timeout | undefined;
+const cancelStartupCheck = () => {
   if (checkRunningTimer) clearTimeout(checkRunningTimer);
+  checkRunningTimer = undefined;
+};
+const toOpenInstance = async () => {
+  cancelStartupCheck();
   clearTerminal();
   try {
     if (instanceInfo.value?.config?.type?.startsWith("minecraft/java")) {
@@ -92,6 +96,7 @@ const toOpenInstance = async () => {
     });
 
     checkRunningTimer = setTimeout(() => {
+      checkRunningTimer = undefined;
       if (terminalHook.isStopped.value) {
         Modal.error({
           title: t("TXT_CODE_ac405b50"),
@@ -129,6 +134,8 @@ const quickOperations = computed(() =>
       type: "default",
       click: async () => {
         try {
+          // An intentional lifecycle transition must not trigger an old startup check.
+          cancelStartupCheck();
           await stopInstance().execute({
             params: {
               uuid: instanceId || "",
@@ -155,6 +162,8 @@ const instanceOperations = computed(() =>
       noConfirm: false,
       click: async () => {
         try {
+          // An intentional lifecycle transition must not trigger an old startup check.
+          cancelStartupCheck();
           await restartInstance().execute({
             params: {
               uuid: instanceId || "",
@@ -174,6 +183,8 @@ const instanceOperations = computed(() =>
       class: "color-warning",
       click: async () => {
         try {
+          // An intentional lifecycle transition must not trigger an old startup check.
+          cancelStartupCheck();
           await killInstance().execute({
             params: {
               uuid: instanceId || "",
@@ -255,9 +266,7 @@ const getInstanceName = computed(() => {
   }
 });
 
-onUnmounted(() => {
-  if (checkRunningTimer) clearTimeout(checkRunningTimer);
-});
+onUnmounted(cancelStartupCheck);
 </script>
 
 <template>

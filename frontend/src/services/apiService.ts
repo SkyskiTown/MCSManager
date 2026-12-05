@@ -9,7 +9,16 @@ axios.defaults.headers.common["X-Requested-With"] = "XMLHttpRequest";
 axios.interceptors.request.use(async (config) => {
   const { state } = useAppStateStore();
   if (!config.params) config.params = {};
-  config.params.token = state.userInfo?.token;
+  const target = new URL(config.url || "", window.location.href);
+  // The same-origin file data plane uses its own one-use, session-bound
+  // capability, not the native panel API query token. Never append that
+  // token to a data-plane URL (including cancellation and chunk pieces).
+  const isFileTransfer = /^\/(?:upload-new|upload-piece|upload)\/[^/]+$/.test(target.pathname);
+  if (isFileTransfer) {
+    delete config.params.token;
+  } else {
+    config.params.token = state.userInfo?.token;
+  }
   return config;
 });
 
