@@ -35,9 +35,14 @@ router.get(
       const daemonId = String(ctx.query.daemonId);
       const instanceUuid = String(ctx.query.uuid);
       if (!isHaveInstanceByUuid(getUserUuid(ctx), daemonId, instanceUuid)) {
-        ctx.status = 403;
-        ctx.body = $t("TXT_CODE_permission.forbidden");
-        return;
+        // Preserve standalone MCSManager's existing error contract. Console
+        // managed mode requires an explicit forbidden response at the gateway.
+        if (process.env.SKYSKI_MCSM_GATEWAY_KEY) {
+          ctx.status = 403;
+          ctx.body = $t("TXT_CODE_permission.forbidden");
+          return;
+        }
+        throw new Error($t("TXT_CODE_permission.forbidden"));
       }
       const remoteService = RemoteServiceSubsystem.getInstance(daemonId);
       const result = await new RemoteRequest(remoteService).request("instance/detail", {
