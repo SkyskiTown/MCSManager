@@ -73,8 +73,20 @@ describe("security: command injection (start/stop commands must not hit a shell)
       msg: "cmdinj instance RUNNING"
     });
 
+    // RUNNING is a daemon lifecycle state, not proof the application has
+    // installed its stdin listener. Wait for the real fixture READY message
+    // before sending the one-shot echo command. Preserve all shell-marker checks.
+    await waitFor(
+      async () => {
+        const log = await outputlogOf(inj);
+        return log.httpStatus === 200 && /READY:\d+/.test(String(log.data || ""));
+      },
+      { timeout: 30000, interval: 400, msg: "cmdinj fixture READY in outputlog" }
+    );
+
     // The process is alive and answering -> the metacharacters were argv, not shell.
-    await commandTo(inj, "echo injalive");
+    const command = await commandTo(inj, "echo injalive");
+    expect(command.httpStatus, "echo command accepted by native API").toBe(200);
     await waitFor(
       async () => {
         const log = await outputlogOf(inj);
