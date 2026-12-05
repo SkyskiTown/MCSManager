@@ -1,0 +1,201 @@
+name: Publish Skyski MCSManager 10.22.2-skyski.1
+on:
+  push:
+    branches: [develop]
+    paths:
+      - '.github/workflows/release-skyski-1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: skyski-mcsm-release-10-22-2-1
+  cancel-in-progress: false
+env:
+  RELEASE_TAG: v10.22.2-skyski.1
+  SOURCE_SHA: bc032b76eaf3b185af83c69ddcdaa594f783510b
+  MASTER_TEST_RUN: '47509303371'
+jobs:
+  package:
+    if: github.repository == 'SkyskiTown/MCSManager'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout exact independently tested source
+        uses: actions/checkout@v4
+        with:
+          ref: bc032b76eaf3b185af83c69ddcdaa594f783510b
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify stable source and mandatory master test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)" = "$SOURCE_SHA"
+          for i in $(seq 1 120); do
+            run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$MASTER_TEST_RUN")"
+            test "$(jq -r .head_sha <<< "$run")" = "$SOURCE_SHA"
+            test "$(jq -r .head_branch <<< "$run")" = master
+            test "$(jq -r .name <<< "$run")" = 'Test MCSManager'
+            if [ "$(jq -r .status <<< "$run")" = completed ]; then
+              test "$(jq -r .conclusion <<< "$run")" = success
+              echo "PASS mandatory master integration test"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo 'Mandatory master test has not completed successfully'
+          exit 1
+      - name: Build locked dependencies and bundled applications
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          npm ci --prefix common
+          npm run build --prefix common
+          npm ci --prefix daemon
+          npm ci --prefix panel
+          npm ci --prefix frontend
+          BUNDLE=1 npm run build --prefix daemon
+          BUNDLE=1 npm run build --prefix panel
+          npm run build --prefix frontend
+      - name: Assemble Linux x86-64 release with verified native helpers
+        run: |
+          set -euo pipefail
+          mkdir -p staging/mcsmanager/{daemon/lib,web/public} dist
+          for pair in daemon:daemon panel:web; do
+            source_side="${pair%:*}"
+            dest_side="${pair#*:}"
+            cp "$source_side"/production/app.js "$source_side"/production/app.js.map "$source_side"/package.json "$source_side"/package-lock.json "staging/mcsmanager/$dest_side/"
+          done
+          cp -a frontend/dist/. staging/mcsmanager/web/public/
+          cp LICENSE SKYSKI-COMPATIBILITY.md staging/mcsmanager/
+          cp prod-scripts/linux/start-daemon.sh prod-scripts/linux/start-web.sh staging/mcsmanager/
+          chmod 755 staging/mcsmanager/start-*.sh
+          cd staging/mcsmanager/daemon/lib
+          for name in file_zip_linux_x64 7z_linux_x64 7z-extra-license.txt 7z-unix-license.txt; do
+            curl --fail --location --retry 3 -o "$name" "https://github.com/MCSManager/Zip-Tools/releases/download/v1.0.2/$name"
+          done
+          curl --fail --location --retry 3 -o pty_linux_x64 https://github.com/MCSManager/PTY/releases/download/latest/pty_linux_x64
+          cat <<'HASHES' | sha256sum -c -
+          2379d803d1ce443f5447ec3dd7794ce4d5f1c4199885ac5137907c2866b040d5  file_zip_linux_x64
+          a1860fdf0d6ec395e0e277e5222e9aa488747db4aa5c87d1ec879a0916ba0b2f  7z_linux_x64
+          c6139b0a3080fdef173b162d794260b67675371f4845b2213d8aaadb13a4d790  7z-extra-license.txt
+          99df5a516035baca9f2e8095977599d4a4340f58ba900f870238943996014f53  7z-unix-license.txt
+          bbdfc8a5d0f57493e78c64bca56d370524c068c1d4d31cac653458a843d47f72  pty_linux_x64
+          HASHES
+          chmod 755 file_zip_linux_x64 7z_linux_x64 pty_linux_x64
+          cd ../../..
+          cat > staging/mcsmanager/RELEASE-NOTES.txt <<'NOTES'
+          MCSManager 10.22.2 / Daemon 4.19.4 - Skyski Console adaptation 1
+          Source: bc032b76eaf3b185af83c69ddcdaa594f783510b
+          Linux x86-64, Node.js 22 required. Launch with start-daemon.sh and start-web.sh.
+          Use the Console deployment guide for managed gateway configuration.
+          Do not use the official upstream self-update or install script: it can overwrite the adapted source. Upgrade both sides together using verified fork releases.
+          No automatic-update manifest, Windows or other architecture binary package is published in this release.
+          NOTES
+          tar -C staging -czf "dist/mcsmanager-$RELEASE_TAG-linux-x64.tar.gz" mcsmanager
+          (cd dist && sha256sum *.tar.gz > SHA256SUMS.txt)
+      - name: Verify archive and start its actual packaged applications
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          export SMOKE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_DIR"' EXIT
+          tar -xzf "dist/mcsmanager-$RELEASE_TAG-linux-x64.tar.gz" -C "$SMOKE_DIR"
+          python3 - <<'PY'
+          import json, os, pathlib, socket, subprocess, time, urllib.request, urllib.error
+          root = pathlib.Path(os.environ["SMOKE_DIR"])/"mcsmanager"
+          assert json.loads((root/"web/package.json").read_text())["version"] == "10.22.2"
+          assert json.loads((root/"daemon/package.json").read_text())["version"] == "4.19.4"
+          assert (root/"web/public/index.html").is_file()
+          for name in ("file_zip_linux_x64","7z_linux_x64","pty_linux_x64"):
+              assert os.access(root/"daemon/lib"/name, os.X_OK)
+          def port():
+              with socket.socket() as s:
+                  s.bind(("127.0.0.1",0))
+                  return s.getsockname()[1]
+          dp, wp = port(), port()
+          assert dp != wp
+          daemon_cfg = root/"daemon/data/Config"
+          panel_cfg = root/"web/data/SystemConfig"
+          daemon_cfg.mkdir(parents=True)
+          panel_cfg.mkdir(parents=True)
+          (daemon_cfg/"global.json").write_text(json.dumps(dict(version=2, ip="127.0.0.1", port=dp, prefix="", key="isolated-package-smoke-only", ssl=False, language="en_us", whiteListPanelIp=True, whiteListPanelIps=["127.0.0.1","::1"], enableSoftShutdown=False)))
+          (panel_cfg/"config.json").write_text(json.dumps(dict(httpIp="127.0.0.1",httpPort=wp,ssl=False,prefix="",language="en_us",enableApiKey=False,redisUrl="",gzip=False)))
+          processes = []
+          logs = []
+          try:
+              for side in ("daemon","web"):
+                  folder = root/side
+                  log = open(root/(side+".log"),"wb")
+                  logs.append(log)
+                  processes.append(subprocess.Popen(["node","app.js"],cwd=folder,stdout=log,stderr=subprocess.STDOUT,stdin=subprocess.DEVNULL))
+              opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+              for p,url in zip(processes,[f"http://127.0.0.1:{dp}/",f"http://127.0.0.1:{wp}/api/auth/status"]):
+                  for _ in range(120):
+                      assert p.poll() is None, f"Packaged process exited: {p.returncode}"
+                      try:
+                          req=urllib.request.Request(url,headers={"X-Requested-With":"XMLHttpRequest"})
+                          with opener.open(req,timeout=1) as r:
+                              if r.status==200:
+                                  if "/api/auth/status" in url:
+                                      data=json.load(r)
+                                      assert data["status"]==200 and data["data"]["isInstall"] is False,data
+                                  break
+                      except (OSError,urllib.error.URLError): pass
+                      time.sleep(.5)
+                  else: raise AssertionError("Packaged application not ready")
+              print("PASS packaged native daemon and panel startup on loopback")
+          finally:
+              for p in reversed(processes):
+                  if p.poll() is None:
+                      p.terminate()
+                      try: p.wait(timeout=10)
+                      except subprocess.TimeoutExpired: p.kill();p.wait()
+              for f in logs: f.close()
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: skyski-mcsm-linux-x64-release
+          path: dist/
+          if-no-files-found: error
+  publish:
+    if: github.repository == 'SkyskiTown/MCSManager'
+    needs: package
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: skyski-mcsm-linux-x64-release
+          path: dist
+      - name: Publish verified release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)" = "$SOURCE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$MASTER_TEST_RUN" --jq .conclusion)" = success
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Existing release; refusing to overwrite"
+            exit 1
+          fi
+          cat > /tmp/release-notes.md <<'NOTES'
+          Console-compatible adaptation of MCSManager Web 10.22.2 and Daemon 4.19.4, based on the official v10.22.2 source. Native upstream integration, Console joint regression and Linux x86-64 package startup are required before publication.
+
+          Linux x86-64 package requires Node.js 22. Upgrade panel and daemon together. Do not use the upstream automatic updater or upstream installer to overwrite the adapted version. No automatic-update manifest or other architecture packages are included. This is a fork release, not an official upstream MCSManager release; production security review remains necessary.
+
+          Console 适配正式版，包含 Linux x86-64 安装包及 SHA-256 校验文件。请勿使用官方自更新覆盖适配版；暂不提供 Windows、ARM 或 Docker 发行包。Console 自身的正式发布不在本次范围内。
+          NOTES
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --draft --title "MCSManager 10.22.2 - Skyski Console adaptation 1" --notes-file /tmp/release-notes.md "dist/mcsmanager-$RELEASE_TAG-linux-x64.tar.gz" dist/SHA256SUMS.txt
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,assets > /tmp/draft.json
+          jq -e --arg tag "$RELEASE_TAG" '.tagName==$tag and .isDraft and (.assets | length)==2 and all(.assets[]; .size>0)' /tmp/draft.json
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,url,assets
