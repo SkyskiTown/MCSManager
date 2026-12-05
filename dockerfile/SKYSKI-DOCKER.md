@@ -7,3 +7,5 @@ The entrypoint refuses missing or public management bind configurations. Before 
 Load the validated paired image archive with docker load -i <archive>, then docker compose -f compose.yml config and docker compose -f compose.yml up -d. Upgrade both sides together using verified fork releases. Do not use the upstream automatic updater or install script to overwrite the fork. Backup persistent data before upgrades.
 
 Publication is blocked until the actual container/Compose test and private Console joint acceptance pass. No official upstream binary packages or other architectures are implied.
+
+The Skyski Docker runtime disables in-place Web and Daemon self-updates even if an update source is configured. Back up data and logs while both services are stopped, then replace both images with the next verified paired release. This version's export is verified by removing the tags, reloading the exact archive, comparing image IDs, and repeating Compose deployment, persistence, and cold backup/restore tests. Cross-version migration to a future release cannot be verified until that release exists.

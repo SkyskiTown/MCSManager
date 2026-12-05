@@ -118,6 +118,10 @@ function archiveFileNameFromUrl(url: string): string {
 /** Report the current panel version and whether a newer one is online. */
 export async function getUpgradeInfo(): Promise<IUpgradeInfo> {
   const currentVersion = getVersion();
+  // The Skyski container is replaced as a whole, never overlaid in place.
+  if (process.env.MCSM_SKYSKI_SIDE === "web") {
+    return { configured: false, currentVersion, updateAvailable: false, updateSourceUrl: "" };
+  }
   const primaryCandidate = firstCandidate();
   if (!primaryCandidate) {
     return { configured: false, currentVersion, updateAvailable: false, updateSourceUrl: "" };
@@ -170,6 +174,9 @@ export async function getUpgradeInfo(): Promise<IUpgradeInfo> {
  * applyUpgradePackage is transactional, so this catch only cleans staging.
  */
 export async function performUpgrade(): Promise<IUpgradeResult> {
+  if (process.env.MCSM_SKYSKI_SIDE === "web") {
+    return { started: false, message: "Skyski Docker images must be upgraded together by replacing the images." };
+  }
   if (upgradeInProgress) {
     return { started: false, message: $t("TXT_CODE_AUTOUPDATE_B_ALREADY_PROGRESS") };
   }

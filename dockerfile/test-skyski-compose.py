@@ -1,6 +1,6 @@
 """Actual disposable Linux host-network Compose smoke; no production volumes."""
-import json,os,pathlib,socket,subprocess,tempfile,time,urllib.request,urllib.error
-compose=pathlib.Path(__file__).with_name("compose.skyski.yml").resolve()
+import hashlib,json,os,pathlib,shutil,socket,subprocess,sys,tempfile,time,urllib.request,urllib.error
+compose=pathlib.Path(sys.argv[1] if len(sys.argv)>1 else pathlib.Path(__file__).with_name("compose.skyski.yml")).resolve()
 def port():
     with socket.socket() as s:
         s.bind(("127.0.0.1",0))
@@ -52,6 +52,28 @@ with tempfile.TemporaryDirectory(prefix="mcsm-compose-") as tmp:
         for side in ("daemon","web"):
             assert run("exec","-T",side,"cat",f"/opt/mcsmanager/{side}/data/persistence-probe.txt").strip()=="persistent"
         print("PASS Compose real panel/daemon startup, JDK, isolation and data persistence after recreation")
+        # Cold backup and restore into fresh directories, without reusing the old
+        # data volumes. Verify actual persisted instance bytes and configuration.
+        run("down","--timeout","10","--remove-orphans")
+        game=root/"daemon/data/InstanceData/restore-test"
+        game.mkdir(parents=True,exist_ok=True)
+        (game/"world.dat").write_bytes(bytes(range(256))*4096)
+        def digest(path):return hashlib.sha256(path.read_bytes()).hexdigest()
+        check_paths=("daemon/data/InstanceData/restore-test/world.dat","daemon/data/Config/global.json","web/data/SystemConfig/config.json")
+        expected={p:digest(root/p) for p in check_paths}
+        with tempfile.TemporaryDirectory(prefix="mcsm-cold-backup-") as backup:
+            backup=pathlib.Path(backup)
+            for side in ("daemon","web"):
+                shutil.copytree(root/side,backup/side,symlinks=True)
+                shutil.rmtree(root/side)
+                shutil.copytree(backup/side,root/side,symlinks=True)
+            assert all(digest(root/p)==value for p,value in expected.items())
+            run("up","-d","--no-build")
+            ready()
+            for side in ("daemon","web"):
+                assert run("exec","-T",side,"cat",f"/opt/mcsmanager/{side}/data/persistence-probe.txt").strip()=="persistent"
+            assert digest(game/"world.dat")==expected["daemon/data/InstanceData/restore-test/world.dat"]
+            print("PASS cold backup and restore into new directories; instance bytes and configuration preserved")
     except BaseException:
         print(run("logs","--tail","30"))
         raise

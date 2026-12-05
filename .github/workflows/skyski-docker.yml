@@ -53,9 +53,22 @@ jobs:
       - name: Export validated candidate images (no publication)
         run: |
           mkdir dist
+          set -euo pipefail
           docker save skyskitown/mcsmanager-web:v10.22.2-skyski skyskitown/mcsmanager-daemon:v10.22.2-skyski | gzip -n > dist/mcsmanager-v10.22.2-skyski-linux-amd64-docker.tar.gz
           cp dockerfile/compose.skyski.yml dist/compose.yml
-          (cd dist && sha256sum *.tar.gz compose.yml > SHA256SUMS.txt)
+          cp dockerfile/SKYSKI-DOCKER.md dist/DEPLOYMENT.md
+          git rev-parse HEAD > dist/SOURCE_COMMIT.txt
+          docker image inspect --format '{{.Id}}' skyskitown/mcsmanager-web:v10.22.2-skyski skyskitown/mcsmanager-daemon:v10.22.2-skyski > dist/IMAGE_IDS.txt
+          (cd dist && sha256sum *.tar.gz compose.yml DEPLOYMENT.md SOURCE_COMMIT.txt IMAGE_IDS.txt > SHA256SUMS.txt)
+      - name: Re-import exact exported release images and verify deployment
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          docker image rm skyskitown/mcsmanager-web:v10.22.2-skyski skyskitown/mcsmanager-daemon:v10.22.2-skyski
+          docker load -i dist/mcsmanager-v10.22.2-skyski-linux-amd64-docker.tar.gz
+          docker image inspect --format '{{.Id}}' skyskitown/mcsmanager-web:v10.22.2-skyski skyskitown/mcsmanager-daemon:v10.22.2-skyski | diff - dist/IMAGE_IDS.txt
+          python3 dockerfile/test-skyski-compose.py dist/compose.yml
+          echo 'PASS exact release artifact reload, image identity and Compose deployment'
       - uses: actions/upload-artifact@v4
         with:
           name: skyski-mcsm-docker-candidate
