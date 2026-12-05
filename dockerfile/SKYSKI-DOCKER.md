@@ -1,0 +1,9 @@
+# Skyski MCSManager Docker (Linux x86-64)
+
+Adapted Web 10.22.2 and Daemon 4.19.4; intended release tag v10.22.2-skyski. The two images use Linux host networking so Console/Nginx on the same host can reach loopback-only management listeners and the panel can call Console's local revalidation service. This is not the Docker socket / Docker-in-Docker deployment model: the images do not mount /var/run/docker.sock and manage ordinary processes (Java 21 is included). Game listeners must be configured separately. Linux Docker Compose v2 and local storage are required; Windows/ARM are not in this deployment target.
+
+The entrypoint refuses missing or public management bind configurations. Before startup, create persistent web/data/SystemConfig/config.json with httpIp=127.0.0.1 and httpPort=23333, and daemon/data/Config/global.json with ip=127.0.0.1, port=24444, a strong private daemon key, and the upstream required settings. Use the private Console deployment documentation to configure OIDC, reverse proxy and managed gateway credentials. Create data and logs directories owned by the selected non-root UID/GID. Set MCSM_DATA_ROOT to the absolute directory containing web/ and daemon/, and MCSM_UID/MCSM_GID as appropriate. Keep secrets in a private local .env. Never commit deployment secrets.
+
+Load the validated paired image archive with docker load -i <archive>, then docker compose -f compose.yml config and docker compose -f compose.yml up -d. Upgrade both sides together using verified fork releases. Do not use the upstream automatic updater or install script to overwrite the fork. Backup persistent data before upgrades.
+
+Publication is blocked until the actual container/Compose test and private Console joint acceptance pass. No official upstream binary packages or other architectures are implied.

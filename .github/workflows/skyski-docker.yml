@@ -1,0 +1,63 @@
+name: Skyski Linux Docker acceptance
+on:
+  push:
+    branches: [develop]
+    paths:
+      - 'dockerfile/skyski*'
+      - 'dockerfile/compose.skyski.yml'
+      - 'dockerfile/test-skyski-compose.py'
+      - '.github/workflows/skyski-docker.yml'
+      - 'panel/**'
+      - 'daemon/**'
+      - 'frontend/**'
+      - 'common/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build exact Linux x64 release images
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 -f dockerfile/skyski.dockerfile --target web -t skyskitown/mcsmanager-web:v10.22.2-skyski .
+          docker build --platform linux/amd64 -f dockerfile/skyski.dockerfile --target daemon -t skyskitown/mcsmanager-daemon:v10.22.2-skyski .
+      - name: Fail closed with missing or non-loopback management configuration
+        run: |
+          set -eu
+          for side in web daemon; do
+            if docker run --rm --network none "skyskitown/mcsmanager-$side:v10.22.2-skyski"; then
+              echo "Unconfigured image started"; exit 1
+            fi
+            tmp="$(mktemp -d)"
+            chmod 755 "$tmp"
+            if [ "$side" = web ]; then
+              mkdir "$tmp/SystemConfig"
+              echo '{"httpIp":"0.0.0.0","httpPort":23333}' > "$tmp/SystemConfig/config.json"
+            else
+              mkdir "$tmp/Config"
+              echo '{"ip":"0.0.0.0","port":24444}' > "$tmp/Config/global.json"
+            fi
+            if docker run --rm --network none -v "$tmp:/opt/mcsmanager/$side/data:ro" "skyskitown/mcsmanager-$side:v10.22.2-skyski"; then
+              echo "Public listener configuration accepted"; exit 1
+            fi
+            rm -rf "$tmp"
+          done
+      - name: Actual Compose deployment and persistence test
+        run: python3 dockerfile/test-skyski-compose.py
+      - name: Export validated candidate images (no publication)
+        run: |
+          mkdir dist
+          docker save skyskitown/mcsmanager-web:v10.22.2-skyski skyskitown/mcsmanager-daemon:v10.22.2-skyski | gzip -n > dist/mcsmanager-v10.22.2-skyski-linux-amd64-docker.tar.gz
+          cp dockerfile/compose.skyski.yml dist/compose.yml
+          (cd dist && sha256sum *.tar.gz compose.yml > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: skyski-mcsm-docker-candidate
+          path: dist/
+          if-no-files-found: error

@@ -1,0 +1,35 @@
+name: skyski-mcsm
+services:
+  daemon:
+    image: skyskitown/mcsmanager-daemon:v10.22.2-skyski
+    pull_policy: never
+    network_mode: host
+    init: true
+    user: "${MCSM_UID:-1000}:${MCSM_GID:-1000}"
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    environment:
+      SKYSKI_MCSM_CHUNK_KEY: "${SKYSKI_MCSM_CHUNK_KEY:-}"
+    volumes:
+      - "${MCSM_DATA_ROOT:?set absolute data root}/daemon/data:/opt/mcsmanager/daemon/data"
+      - "${MCSM_DATA_ROOT:?set absolute data root}/daemon/logs:/opt/mcsmanager/daemon/logs"
+  web:
+    image: skyskitown/mcsmanager-web:v10.22.2-skyski
+    pull_policy: never
+    network_mode: host
+    init: true
+    user: "${MCSM_UID:-1000}:${MCSM_GID:-1000}"
+    restart: unless-stopped
+    depends_on: [daemon]
+    security_opt: [no-new-privileges:true]
+    environment:
+      SKYSKI_MCSM_GATEWAY_KEY: "${SKYSKI_MCSM_GATEWAY_KEY:-}"
+      SKYSKI_MCSM_GATEWAY_HOST: "${SKYSKI_MCSM_GATEWAY_HOST:-}"
+      SKYSKI_MCSM_CONSOLE_PORT: "${SKYSKI_MCSM_CONSOLE_PORT:-8090}"
+      SKYSKI_MCSM_SOCKET_ENABLED: "${SKYSKI_MCSM_SOCKET_ENABLED:-0}"
+      SKYSKI_MCSM_FILES_ENABLED: "${SKYSKI_MCSM_FILES_ENABLED:-0}"
+      SKYSKI_MCSM_CHUNKS_ENABLED: "${SKYSKI_MCSM_CHUNKS_ENABLED:-0}"
+      SKYSKI_MCSM_CHUNK_KEY: "${SKYSKI_MCSM_CHUNK_KEY:-}"
+    volumes:
+      - "${MCSM_DATA_ROOT:?set absolute data root}/web/data:/opt/mcsmanager/web/data"
+      - "${MCSM_DATA_ROOT:?set absolute data root}/web/logs:/opt/mcsmanager/web/logs"
