@@ -1,0 +1,135 @@
+name: Publish verified v10.22.2-skyski Docker release
+on:
+  push:
+    branches: [develop]
+    paths:
+      - '.github/workflows/publish-skyski-docker.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: skyski-mcsm-v10-22-2
+  cancel-in-progress: false
+env:
+  SOURCE_SHA: 320ae29ecd1420f146d3b6e6f2b9ecceeba9b5c5
+  PREVIOUS_MASTER: d1f40b2707677db7d6a8fae2b968cc7698cddb7b
+  RELEASE_TAG: v10.22.2-skyski
+  DOCKER_RUN: '47511299121'
+  ARTIFACT_ID: '15928697775'
+  ARTIFACT_DIGEST: sha256:6f97a9efd65fe24c3a167e8419eb57b375490f3be605024779c9a6682f89502e
+  NATIVE_RUN: '47511299143'
+  ADAPTER_RUN: '47511299122'
+jobs:
+  verified-artifact:
+    if: github.repository == 'SkyskiTown/MCSManager'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Verify exact source CI conclusions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for pair in "$NATIVE_RUN:Test MCSManager" "$ADAPTER_RUN:Console adapter source regression" "$DOCKER_RUN:Skyski Linux Docker acceptance"; do
+            id="${pair%%:*}"; name="${pair#*:}"
+            for i in $(seq 1 180); do
+              run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id")"
+              test "$(jq -r .head_sha <<< "$run")" = "$SOURCE_SHA"
+              test "$(jq -r .head_branch <<< "$run")" = develop
+              test "$(jq -r .name <<< "$run")" = "$name"
+              if [ "$(jq -r .status <<< "$run")" = completed ]; then
+                test "$(jq -r .conclusion <<< "$run")" = success
+                break
+              fi
+              sleep 10
+            done
+            test "$(jq -r .status <<< "$run")" = completed
+            echo "PASS $name at $SOURCE_SHA"
+          done
+      - name: Download exact artifact previously verified in actual Console Docker acceptance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          meta="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID")"
+          jq -e --arg digest "$ARTIFACT_DIGEST" --arg source "$SOURCE_SHA" --argjson run "$DOCKER_RUN" '.expired==false and .name=="skyski-mcsm-docker-candidate" and .digest==$digest and .workflow_run.id==$run and .workflow_run.head_sha==$source' <<< "$meta"
+          mkdir dist
+          gh run download "$DOCKER_RUN" --repo "$GITHUB_REPOSITORY" --name skyski-mcsm-docker-candidate --dir dist
+          cd dist
+          sha256sum -c SHA256SUMS.txt
+          test "$(cat SOURCE_COMMIT.txt)" = "$SOURCE_SHA"
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 6
+          test -s "mcsmanager-$RELEASE_TAG-linux-amd64-docker.tar.gz"
+          test -s compose.yml
+          test -s DEPLOYMENT.md
+          test -s IMAGE_IDS.txt
+          docker load -i "mcsmanager-$RELEASE_TAG-linux-amd64-docker.tar.gz"
+          docker image inspect --format '{{.Id}}' "skyskitown/mcsmanager-web:$RELEASE_TAG" "skyskitown/mcsmanager-daemon:$RELEASE_TAG" | diff - IMAGE_IDS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-final-docker-release
+          path: dist/
+          if-no-files-found: error
+  publish:
+    needs: verified-artifact
+    if: github.repository == 'SkyskiTown/MCSManager'
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-final-docker-release
+          path: dist
+      - name: Promote only tested source and publish exact Docker assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/develop" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(git rev-parse "$GITHUB_SHA^")" = "$SOURCE_SHA"
+          for id in "$NATIVE_RUN" "$ADAPTER_RUN" "$DOCKER_RUN"; do
+            run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id")"
+            test "$(jq -r .head_sha <<< "$run")" = "$SOURCE_SHA"
+            test "$(jq -r .conclusion <<< "$run")" = success
+          done
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release exists; refusing overwrite'; exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$RELEASE_TAG"; then
+            echo 'Tag exists; refusing overwrite'; exit 1
+          else
+            test "$?" -eq 2
+          fi
+          current="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)"
+          if [ "$current" != "$SOURCE_SHA" ]; then
+            test "$current" = "$PREVIOUS_MASTER"
+            git merge-base --is-ancestor "$PREVIOUS_MASTER" "$SOURCE_SHA"
+            git push origin "$SOURCE_SHA:refs/heads/master"
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)" = "$SOURCE_SHA"
+          cat > /tmp/release-notes.md <<'NOTES'
+          # MCSManager v10.22.2-skyski
+
+          Console-adapted fork of upstream Web 10.22.2 / Daemon 4.19.4, for Linux x86-64 Docker Compose. The paired Web and Daemon images are the exact exported and re-imported images used for the verified joint browser, disk transfer, access-control and Minecraft 1.21.1 lifecycle acceptance. Native regression and cold backup/restore checks are required before publishing.
+
+          Download the Docker archive, compose.yml, DEPLOYMENT.md, SHA256SUMS.txt, SOURCE_COMMIT.txt and IMAGE_IDS.txt. Verify the checksums, load both images, configure private loopback listeners and Console credentials, and start the Compose deployment as described. Upgrade both images together; in-place upstream self-update is disabled.
+
+          This fork release does not provide Windows/ARM images, nested Docker socket administration or a cross-version upgrade test for a future release. Production credentials, data and security review remain the operator's responsibility.
+          NOTES
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --draft --title "MCSManager $RELEASE_TAG" --notes-file /tmp/release-notes.md dist/*
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,assets > /tmp/draft.json
+          jq -e --arg tag "$RELEASE_TAG" '.tagName==$tag and .isDraft and (.assets | length)==6 and all(.assets[]; .size>0)' /tmp/draft.json
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,url,assets > /tmp/published.json
+          jq -e --arg tag "$RELEASE_TAG" '.tagName==$tag and (.isDraft|not) and (.isPrerelease|not) and (.assets | length)==6' /tmp/published.json
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$SOURCE_SHA"
+          cat /tmp/published.json
