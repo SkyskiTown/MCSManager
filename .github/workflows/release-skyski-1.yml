@@ -88,7 +88,7 @@ jobs:
           bbdfc8a5d0f57493e78c64bca56d370524c068c1d4d31cac653458a843d47f72  pty_linux_x64
           HASHES
           chmod 755 file_zip_linux_x64 7z_linux_x64 pty_linux_x64
-          cd ../../..
+          cd ../../../..
           cat > staging/mcsmanager/RELEASE-NOTES.txt <<'NOTES'
           MCSManager 10.22.2 / Daemon 4.19.4 - Skyski Console adaptation 1
           Source: bc032b76eaf3b185af83c69ddcdaa594f783510b
