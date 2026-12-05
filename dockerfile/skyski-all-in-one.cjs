@@ -12,6 +12,7 @@ if(managed && (!process.env.SKYSKI_MCSM_GATEWAY_HOST || !process.env.SKYSKI_MCSM
 const bind=mode==="host"?"127.0.0.1":"0.0.0.0";
 process.umask(0o077);
 for(const side of ["web","daemon"])for(const name of ["data","logs"])fs.mkdirSync(path.join(root,side,name),{recursive:true,mode:0o700});
+fs.mkdirSync(path.join(root,"java"),{recursive:true,mode:0o700});
 const dp=path.join(root,"daemon/data/Config/global.json");
 const wp=path.join(root,"web/data/SystemConfig/config.json");
 const nodes=path.join(root,"web/data/RemoteServiceConfig");

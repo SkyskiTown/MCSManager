@@ -24,7 +24,20 @@ jobs:
           persist-credentials: false
       - name: Build single Linux amd64 image
         run: docker build --platform linux/amd64 -f dockerfile/skyski.dockerfile --target all-in-one -t skyskitown/mcsmanager:v10.22.2-skyski .
-      - name: Real zero-config boot and persistence
+      # Test-only JDKs are installed on the CI runner, never in the base image.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Record test-only Java 17 location
+        run: echo "AIO_TEST_JAVA17=$JAVA_HOME" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Record test-only Java 21 location
+        run: echo "AIO_TEST_JAVA21=$JAVA_HOME" >> "$GITHUB_ENV"
+      - name: Real zero-config boot without Java, manual multi-Java installation and persistence
         run: python3 dockerfile/test-skyski-all-in-one.py
       - name: Export and reload actual image
         run: |

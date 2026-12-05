@@ -1,5 +1,5 @@
 """Real imported image; no config files, env or commands passed to docker run."""
-import http.cookiejar,json,pathlib,subprocess,time,urllib.request,urllib.error,uuid
+import http.cookiejar,json,os,pathlib,re,subprocess,tempfile,time,urllib.request,urllib.error,uuid
 image="skyskitown/mcsmanager:v10.22.2-skyski"
 name="skyski-aio-"+uuid.uuid4().hex[:10]
 vol=name+"-data"
@@ -12,7 +12,10 @@ def create():
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPCookieProcessor(jar))
     def req(path,body=None):
         q=urllib.request.Request(url+path,data=None if body is None else json.dumps(body).encode(),headers={"Content-Type":"application/json","X-Requested-With":"XMLHttpRequest"})
-        with opener.open(q,timeout=5) as r:return json.load(r)
+        try:
+            with opener.open(q,timeout=10) as r:return json.load(r)
+        except urllib.error.HTTPError as e:
+            raise AssertionError(f'{path.split(chr(63))[0]}: HTTP {e.code}') from e
     for _ in range(120):
         try:
             status=req("/api/auth/status")
@@ -31,11 +34,12 @@ try:
     before=config()
     assert before["matching"] and before["count"]==1 and before["bind"]=="127.0.0.1" and len(before["key"])==64
     assert docker("exec",name,"id","-u")=="1000"
-    assert "21." in docker("exec",name,"java","--version")
+    docker("exec",name,"sh","-c","! command -v java && test -d /data/java")
     assert not json.loads(docker("inspect",name))[0]["HostConfig"]["Privileged"]
     assert "24444/tcp" not in json.loads(docker("inspect",name))[0]["HostConfig"]["PortBindings"]
     # Native admin setup, no unsafe integration-test bypass or seeded accounts.
-    pw="Isolated-"+uuid.uuid4().hex+"-Aa1!"
+    pw="Isolated-"+uuid.uuid4().hex[:16]+"-Aa1!"
+    assert 9<=len(pw)<=36
     assert req("/api/auth/install",{"username":"localadmin","password":pw})["status"]==200
     assert req("/api/auth/status")["data"]["isInstall"] is True
     token=req("/api/auth/token")["data"]
@@ -43,16 +47,38 @@ try:
     assert result["status"]==200 and result["data"]["instanceUuid"],result
     instance=result["data"]["instanceUuid"]
     assert req("/api/instance?daemonId="+before["id"]+"&uuid="+instance+"&token="+req("/api/auth/token")["data"])["data"]["config"]["nickname"]=="AIO test"
-    print("PASS default image-only boot, real administrator setup and automatic connected daemon")
+    print("PASS default image-only boot without Java, real administrator setup and automatic connected daemon")
+    # Install two genuine user-selected JDK archives into the persisted volume,
+    # without rebuilding the image, installing OS packages or running as root.
+    versions=(("17",os.environ["AIO_TEST_JAVA17"]),("21",os.environ["AIO_TEST_JAVA21"]))
+    for version,source in versions:
+        target="/data/java/jdk-"+version
+        docker("exec",name,"mkdir","-p",target)
+        with tempfile.TemporaryFile() as archive:
+            subprocess.run(["tar","-C",source,"-cf","-","."],stdout=archive,check=True)
+            archive.seek(0)
+            subprocess.run(["docker","exec","-i",name,"tar","--no-same-owner","-xf","-","-C",target],stdin=archive,check=True)
+        actual=docker("exec",name,target+"/bin/java","--version")
+        assert re.search(r"\b"+version+r"\.",actual),actual
+    docker("exec",name,"ln","-s","jdk-17","/data/java/default")
+    assert re.search(r"\b17\.",docker("exec",name,"java","--version"))
+    docker("exec",name,"ln","-sfn","jdk-21","/data/java/default")
+    assert re.search(r"\b21\.",docker("exec",name,"java","--version"))
+    print("PASS manually installed multiple real Java runtimes, absolute paths and default selection")
     docker("stop","--time","30",name)
     docker("rm",name)
     url,opener,req,status=create()
     assert status["isInstall"] is True and config()==before
     assert req("/api/auth/login",{"username":"localadmin","password":pw})["status"]==200
     assert req("/api/instance?daemonId="+before["id"]+"&uuid="+instance+"&token="+req("/api/auth/token")["data"])["data"]["config"]["nickname"]=="AIO test"
-    print("PASS recreated container retains administrator, daemon key, node and actual instance")
+    for version,_ in versions:
+        assert re.search(r"\b"+version+r"\.",docker("exec",name,"/data/java/jdk-"+version+"/bin/java","--version"))
+    assert re.search(r"\b21\.",docker("exec",name,"java","--version"))
+    print("PASS recreated container retains administrator, daemon key, node, instance and manually installed Java runtimes")
 except BaseException:
-    subprocess.run(["docker","logs","--tail","40",name],check=False)
+    logs=subprocess.run(["docker","logs","--tail","40",name],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,check=False).stdout
+    for line in logs.splitlines():
+        if not re.search(r"key|密钥|token|password|密码|secret",line,re.I):print(line)
     raise
 finally:
     cleanup()
