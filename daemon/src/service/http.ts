@@ -5,10 +5,18 @@ import { globalConfiguration } from "../entity/config";
 import { uploadFileCheckMiddleware, uploadSpeedLimitMiddleware } from "../middlewares/precheck";
 import koaRouter from "../routers/http_router";
 import logger from "./log";
+import { chunkOwner, managedChunks } from "./skyski_chunk_guard";
 
 export function initKoa() {
   const koaApp = new Koa();
   const config = globalConfiguration.config;
+  koaApp.use(async (ctx, next) => {
+    const p=ctx.path;
+    if(managedChunks() && /(?:^|\/)(?:upload-new|upload-piece)(?:\/|$)/.test(p)) {
+      try { chunkOwner(ctx); } catch { ctx.status=403;ctx.body="Managed chunk authorization required";return; }
+    }
+    await next();
+  });
   koaApp.use(uploadSpeedLimitMiddleware);
   koaApp.use(uploadFileCheckMiddleware);
   koaApp.use(

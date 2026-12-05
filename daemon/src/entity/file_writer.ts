@@ -5,6 +5,7 @@ import logger from "../service/log";
 import { $t } from "../i18n";
 import FileManager from "../service/system_file";
 import uploadManager from "../service/upload_manager";
+import { mergeChunkRanges } from "../service/skyski_chunk_guard";
 import {
   resolveInstanceFileOwnership,
   syncInstancePathOwnership
@@ -36,7 +37,8 @@ export default class FileWriter {
     private unzip: boolean,
     private zipCode: string,
     filePath: string,
-    private deleteAfterUnzip: boolean = false
+    private deleteAfterUnzip: boolean = false,
+    private managedExclusive: boolean = false
   ) {
     if (!FileManager.checkFileName(path.basename(this.filename)))
       throw new Error("Access denied: Malformed file name");
@@ -97,7 +99,7 @@ export default class FileWriter {
       throw new Error("File is locked");
     }
     try {
-      this.fd = await fs.open(this.path, "w+");
+      this.fd = await fs.open(this.path, this.managedExclusive ? "wx+" : "w+");
       this.ownsFile = true;
       this.releaseLock = await lockfile.lock(this.path);
       await fs.ftruncate(this.fd, this.size);
@@ -262,21 +264,7 @@ export default class FileWriter {
   private addWrittenRange(start: number, end: number): void {
     if (start > end) return;
 
-    let i = 0;
-    let ranges = this.received;
-    while (i < ranges.length && ranges[i].end < start - 1) i++;
-
-    let mergeStart = start,
-      mergeEnd = end;
-    let removeCount = 0;
-
-    while (i + removeCount < ranges.length && ranges[i + removeCount].start <= end + 1) {
-      mergeStart = Math.min(mergeStart, ranges[i + removeCount].start);
-      mergeEnd = Math.max(mergeEnd, ranges[i + removeCount].end);
-      removeCount++;
-    }
-
-    ranges.splice(i, removeCount, { start: mergeStart, end: mergeEnd });
+    mergeChunkRanges(this.received,start,end);
   }
 
   private isFullyCovered(): boolean {
