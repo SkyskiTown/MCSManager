@@ -42,14 +42,14 @@ try:
     result=req("/api/instance?daemonId="+before["id"]+"&token="+token,{"nickname":"AIO test","startCommand":"node -e \"setInterval(()=>{},1000)\"","stopCommand":"exit","cwd":"","ie":"utf-8","oe":"utf-8"})
     assert result["status"]==200 and result["data"]["instanceUuid"],result
     instance=result["data"]["instanceUuid"]
-    assert req("/api/instance?daemonId="+before["id"]+"&uuid="+instance)["data"]["config"]["nickname"]=="AIO test"
+    assert req("/api/instance?daemonId="+before["id"]+"&uuid="+instance+"&token="+req("/api/auth/token")["data"])["data"]["config"]["nickname"]=="AIO test"
     print("PASS default image-only boot, real administrator setup and automatic connected daemon")
     docker("stop","--time","30",name)
     docker("rm",name)
     url,opener,req,status=create()
     assert status["isInstall"] is True and config()==before
     assert req("/api/auth/login",{"username":"localadmin","password":pw})["status"]==200
-    assert req("/api/instance?daemonId="+before["id"]+"&uuid="+instance)["data"]["config"]["nickname"]=="AIO test"
+    assert req("/api/instance?daemonId="+before["id"]+"&uuid="+instance+"&token="+req("/api/auth/token")["data"])["data"]["config"]["nickname"]=="AIO test"
     print("PASS recreated container retains administrator, daemon key, node and actual instance")
 except BaseException:
     subprocess.run(["docker","logs","--tail","40",name],check=False)

@@ -48,22 +48,23 @@ CMD ["app.js"]
 EXPOSE 24444
 
 # Single-container distribution for Docker management GUIs. Separate services above remain unchanged.
-FROM daemon AS all-in-one
-USER root
-RUN apt-get update && apt-get install -y --no-install-recommends tini && rm -rf /var/lib/apt/lists/*
+FROM eclipse-temurin:21-jdk-noble AS all-in-one
+COPY --from=web /usr/local/bin/node /usr/local/bin/node
+RUN apt-get update && apt-get install -y --no-install-recommends tini ca-certificates libstdc++6 procps curl unzip tar && rm -rf /var/lib/apt/lists/*
+COPY --from=builder --chown=1000:1000 /bundle/daemon/ /opt/mcsmanager/daemon/
+COPY --from=builder /bundle/LICENSE /bundle/SKYSKI-COMPATIBILITY.md /opt/mcsmanager/
 WORKDIR /opt/mcsmanager
 COPY --from=builder --chown=1000:1000 /bundle/web/ /opt/mcsmanager/web/
 COPY dockerfile/skyski-all-in-one.cjs /opt/mcsmanager/all-in-one.cjs
 RUN set -eu; \
     mkdir -p /data/web/data /data/web/logs /data/daemon/data /data/daemon/logs; \
     for side in web daemon; do \
-      rmdir "/opt/mcsmanager/$side/data" "/opt/mcsmanager/$side/logs" 2>/dev/null || test "$side" = web; \
       ln -s "/data/$side/data" "/opt/mcsmanager/$side/data"; \
       ln -s "/data/$side/logs" "/opt/mcsmanager/$side/logs"; \
     done; \
     chown -R 1000:1000 /data
 USER 1000:1000
-ENV MCSM_SKYSKI_SIDE=all-in-one HOME=/tmp MCSM_SKYSKI_NETWORK=bridge
+ENV MCSM_SKYSKI_SIDE=all-in-one HOME=/tmp MCSM_SKYSKI_NETWORK=bridge MCSM_INSTANCES_BASE_PATH=/opt/mcsmanager/daemon/data/InstanceData
 VOLUME ["/data"]
 EXPOSE 23333
 STOPSIGNAL SIGTERM
