@@ -4,6 +4,7 @@ import json
 import pathlib
 import tempfile
 import unittest
+from unittest.mock import patch
 spec=importlib.util.spec_from_file_location("installer",pathlib.Path(__file__).with_name("deploy-skyski.py"))
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 class Tests(unittest.TestCase):
@@ -34,4 +35,22 @@ class Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p=pathlib.Path(d)/"config";m.private_write(p,"first");m.private_write(p,"second")
             self.assertEqual(p.read_text(),"second");self.assertEqual(p.stat().st_mode & 0o777,0o600)
+    def test_public_redirect(self):
+        from urllib.error import HTTPError
+        from email.message import Message
+        host="mcsm.skyski.test";issuer="https://console.skyski.test"
+        def redirect(url,code,target):
+            headers=Message();headers["Location"]=target
+            return HTTPError(url,code,"redirect",headers,None)
+        with patch.object(m.urllib.request,"build_opener") as factory:
+            factory.return_value.open.side_effect=[
+                redirect("https://"+host+"/",302,"https://"+host+"/_skyski/start"),
+                redirect("https://"+host+"/_skyski/start",303,issuer+"/enter?state=fixture")]
+            self.assertTrue(m.verify_public_entry(host,issuer))
+            factory.return_value.open.side_effect=[
+                redirect("https://"+host+"/",302,"https://unrelated.example/")]
+            self.assertFalse(m.verify_public_entry(host,issuer))
+            factory.return_value.open.side_effect=[
+                redirect("https://"+host+"/",404,issuer+"/enter?state=fixture")]
+            self.assertFalse(m.verify_public_entry(host,issuer))
 if __name__=="__main__":unittest.main()

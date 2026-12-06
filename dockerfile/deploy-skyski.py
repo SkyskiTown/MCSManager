@@ -21,6 +21,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
 IMAGE = "skyskitown/mcsmanager:v10.22.2-skyski"
 TAG = "v10.22.2-skyski"
@@ -167,6 +168,54 @@ def wait_for(fn, label, seconds=75):
             pass
         time.sleep(1)
     raise DeployError(label)
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+def verify_public_entry(host, issuer, ca_cert=None):
+    # Nginx reload is asynchronous. Confirm both exact redirect hops without
+    # trusting arbitrary destinations or accepting a bare HTTP 200 as SSO.
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),
+        urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=ca_cert)),
+        NoRedirect(),urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    def redirect(url, expected):
+        try:
+            with opener.open(url,timeout=10):
+                return None
+        except urllib.error.HTTPError as e:
+            try:
+                if e.code not in expected:
+                    return None
+                return e.headers.get("Location")
+            finally:
+                e.close()
+    start="https://"+host+"/_skyski/start"
+    if redirect("https://"+host+"/",(302,303))!=start:
+        return False
+    target=redirect(start,(303,))
+    if not target:
+        return False
+    parts=urlsplit(target)
+    return (parts.scheme=="https" and parts.netloc==urlsplit(issuer).netloc
+            and parts.path=="/enter" and parts.query.startswith("state=")
+            and not parts.fragment)
+
+def verify_managed_admin(api, host):
+    # Use the authenticated installer session for a real OIDC flow; no bypass,
+    # no local password login, no separate seeded application session.
+    origin="https://"+host
+    with api.opener.open(origin+"/_skyski/start",timeout=20) as r:
+        if r.geturl()!=origin+"/":
+            return False
+    with api.opener.open(origin+"/api/auth/sso/authorize",timeout=30) as r:
+        if r.status!=200 or not r.geturl().startswith(origin+"/"):
+            return False
+    req=urllib.request.Request(origin+"/api/auth/",
+        headers={"X-Requested-With":"XMLHttpRequest"})
+    with api.opener.open(req,timeout=20) as r:
+        user=json.load(r)
+    return user.get("status")==200 and user.get("data",{}).get("userName")=="admin"
 
 def render(directory, services, env, cert, key):
     # Run existing checked-out generator inside the installed Console's Python
@@ -379,9 +428,13 @@ def deploy(args):
         api.request("/api/admin/services/create",dict(host=host,title="MCSManager",description="Minecraft 服务器管理",active=True,order=0))
         created_service=True
         require(any(s["host"]==host for s in api.request("/api/me")["services"]),"服务未出现在管理员工作台。")
-        # Public entry must be protected; verify TLS and actual redirection.
-        with urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=ca_cert))).open("https://"+host+"/",timeout=20) as response:
-            require(response.geturl().startswith(issuer+"/"),"未登录访问没有跳转至 Console。")
+        # systemctl reload returns before the new worker configuration is active.
+        # Allow bounded retries for propagation, but never accept a missing redirect.
+        wait_for(lambda:verify_public_entry(host,issuer,ca_cert),
+                 "HTTPS 代理未就绪或未登录访问未正确跳转至 Console。",60)
+        print("PASS 未登录访问通过两段跳转进入 Console。")
+        require(verify_managed_admin(api,host),"实际 Console SSO 管理员登录验收失败。")
+        print("PASS 实际 Console SSO 管理员登录。")
         try:
             api.request("/api/logout",{})
         except (DeployError,OSError):
