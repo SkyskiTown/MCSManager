@@ -13,6 +13,7 @@ import re
 import secrets
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -136,9 +137,11 @@ def validate_host(domain, host):
             "必须使用 Console 同一基础域名下的独立管理子域名。")
 
 class Api:
-    def __init__(self, origin, central=False):
+    def __init__(self, origin, central=False, ca_cert=None):
         self.origin = origin
+        ctx=ssl.create_default_context(cafile=ca_cert) if ca_cert else ssl.create_default_context()
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                        urllib.request.HTTPSHandler(context=ctx),
                         urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
         self.central = central
     def request(self, path, body=None):
@@ -258,7 +261,7 @@ save(file,user);save(p,cfg);
 def deploy(args):
     directory = Path(args.console_dir or input("已有 Console 项目目录 [/opt/Skyski-Console]: ").strip()
                      or "/opt/Skyski-Console").resolve()
-    service_file = (directory/args.services).resolve()
+    service_file = (directory/args.services).absolute()
     nginx_file = Path(args.nginx_config).absolute()
     env,services,old_nginx,cert,key = preflight(directory,service_file,nginx_file)
     domain = env["CONSOLE_DOMAIN"]
@@ -266,6 +269,7 @@ def deploy(args):
     host = args.host or input("MCSManager 管理域名 [mcsm."+domain+"]: ").strip() or "mcsm."+domain
     validate_host(domain,host)
     require(host not in services,"该域名已经配置, 不覆盖。")
+    require("'" not in (env.get("CONSOLE_OIDC_CLIENTS") or ""),"原 OIDC 配置含特殊引号, 请使用人工迁移方式。")
     check = run(["openssl","x509","-in",cert,"-noout","-checkhost",host])
     require("does match certificate" in check.stdout,"现有 HTTPS 证书未覆盖 MCSManager 域名。")
     clients=json.loads(env.get("CONSOLE_OIDC_CLIENTS") or "{}")
@@ -283,7 +287,12 @@ def deploy(args):
                 "本机同名镜像不同, 不自动覆盖。")
         docker("load","-i",str(bundle/ARCHIVE),timeout=600)
         require(docker("image","inspect","--format","{{.Id}}",IMAGE).stdout.strip()==image_id,"导入镜像 ID 不一致。")
-    api=Api(issuer,True)
+    # All credentials go only to the operator-confirmed HTTPS Console.
+    ca_cert=str(Path(args.ca_cert).resolve()) if args.ca_cert else None
+    if ca_cert:
+        require(Path(ca_cert).is_file(),"CA 证书不存在。")
+        ssl.create_default_context(cafile=ca_cert)
+    api=Api(issuer,True,ca_cert)
     name=input("Console 管理员用户名: ").strip()
     password=getpass.getpass("Console 管理员密码: ")
     login=api.request("/api/login",{"name":name,"password":password})
@@ -349,8 +358,12 @@ def deploy(args):
                 "Compose 环境变量解析结果不匹配。")
         compose(directory,"up","-d","--force-recreate","--no-deps","console")
         wait_for(lambda:api.request("/api/me").get("role")=="admin","Console 重建后无法恢复管理员会话。")
+        extra=[]
+        if ca_cert:
+            extra=["--mount","type=bind,src="+ca_cert+",dst=/run/skyski-ca.pem,readonly",
+                   "-e","NODE_EXTRA_CA_CERTS=/run/skyski-ca.pem"]
         docker("run","-d","--name",NAME,"--network","host","-v",VOLUME+":/data",
-               "--env-file",str(managed_env),"--restart","unless-stopped","--stop-timeout","30",IMAGE)
+               "--env-file",str(managed_env),"--restart","unless-stopped","--stop-timeout","30",*extra,IMAGE)
         created_final=True
         def healthy():
             return docker("inspect","--format","{{.State.Health.Status}}",NAME).stdout.strip()=="healthy"
@@ -363,13 +376,16 @@ def deploy(args):
         require("conflicting server name" not in tested.stderr,"Nginx 域名重复。")
         run(["systemctl","reload","nginx"])
         # Check exact catalog absence before registering; never overwrite an existing service.
-        created_service=True
         api.request("/api/admin/services/create",dict(host=host,title="MCSManager",description="Minecraft 服务器管理",active=True,order=0))
+        created_service=True
         require(any(s["host"]==host for s in api.request("/api/me")["services"]),"服务未出现在管理员工作台。")
         # Public entry must be protected; verify TLS and actual redirection.
-        with urllib.request.urlopen("https://"+host+"/",timeout=20) as response:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=ca_cert))).open("https://"+host+"/",timeout=20) as response:
             require(response.geturl().startswith(issuer+"/"),"未登录访问没有跳转至 Console。")
-        api.request("/api/logout",{})
+        try:
+            api.request("/api/logout",{})
+        except (DeployError,OSError):
+            print("请在 Console 中检查并退出本次安装会话。")
         print("部署完成。请通过 "+issuer+" 登录并点击 MCSManager, 完成浏览器验收。")
         print("镜像未预装 Java。按 README 手动安装所需版本。")
         print("本地恢复资料仅保存在 root 私密目录: "+str(backup))
@@ -403,6 +419,7 @@ def main():
     p.add_argument("--services",default="deploy/services.local.json",help="原服务列表 (相对 Console 目录)")
     p.add_argument("--nginx-config",default="/etc/nginx/conf.d/skyski-console.conf")
     p.add_argument("--bundle",help="已下载并经可信来源核对的四个一体化发行文件所在目录")
+    p.add_argument("--ca-cert",help="可选: 私有 PKI 的可信 CA PEM 文件, 不关闭 HTTPS 校验")
     args=p.parse_args()
     try:deploy(args)
     except (DeployError,OSError,ValueError,KeyError,subprocess.SubprocessError,KeyboardInterrupt):
