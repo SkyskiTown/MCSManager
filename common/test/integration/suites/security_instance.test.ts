@@ -17,6 +17,8 @@ import {
   stopOf,
   commandTo,
   outputlogOf,
+  createStream,
+  waitForOutput,
   names,
   di,
   u1,
@@ -73,27 +75,30 @@ describe("security: command injection (start/stop commands must not hit a shell)
       msg: "cmdinj instance RUNNING"
     });
 
-    // RUNNING is a daemon lifecycle state, not proof the application has
-    // installed its stdin listener. Wait for the real fixture READY message
-    // before sending the one-shot echo command. Preserve all shell-marker checks.
-    await waitFor(
-      async () => {
-        const log = await outputlogOf(inj);
-        return log.httpStatus === 200 && /READY:\d+/.test(String(log.data || ""));
-      },
-      { timeout: 30000, interval: 400, msg: "cmdinj fixture READY in outputlog" }
-    );
-
-    // The process is alive and answering -> the metacharacters were argv, not shell.
-    const command = await commandTo(inj, "echo injalive");
-    expect(command.httpStatus, "echo command accepted by native API").toBe(200);
-    await waitFor(
-      async () => {
-        const log = await outputlogOf(inj);
-        return String(log.data || "").includes("ECHO:injalive");
-      },
-      { timeout: 15000, interval: 400, msg: "ECHO:injalive in outputlog" }
-    );
+    // Confirm the actual fixture is running and its stdin handler works via
+    // the authenticated live terminal, independently of historical log flush.
+    await waitFor(async () => names(await listFiles(di(), inj, u1().cookie, u1().token, ".")).includes("heartbeat.txt"), {
+      timeout: 30000, interval: 1000, msg: "cmdinj fixture heartbeat file"
+    });
+    const channel = await requestPanel({
+      method: "POST", path: "/protected_instance/stream_channel",
+      cookie: u1().cookie, token: u1().token,
+      query: { daemonId: di(), uuid: inj }
+    });
+    expect(channel.httpStatus).toBe(200);
+    expect(channel.data?.password).toBeTruthy();
+    const stream = createStream(channel.data.addr, channel.data.prefix, channel.data.password);
+    try {
+      expect(await stream.ready, "authenticated terminal connected").toBe(true);
+      const command = await commandTo(inj, "echo injalive");
+      expect(command.httpStatus, "echo command accepted by native API").toBe(200);
+      expect(await waitForOutput(stream, text => text.includes("ECHO:injalive"), 15000),
+        "actual fixture echo received on authenticated live terminal").toBe(true);
+      const history = await outputlogOf(inj);
+      expect(history.httpStatus, "historical log API remains accessible").toBe(200);
+    } finally {
+      stream.disconnect();
+    }
 
     const f = await listFiles(di(), inj, u1().cookie, u1().token, ".");
     const ns = names(f);
