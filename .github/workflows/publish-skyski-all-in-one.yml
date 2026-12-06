@@ -123,3 +123,4 @@ jobs:
             jq -e --arg f "$name" --arg digest "$digest" '.assets | any(.name==$f and .digest==$digest and .size>0)' <<< "$release"
           done
           echo 'PASS release contains only the verified single-image archive, installer and integrity/source files'
+# Formal release promotion requested after joint deployment acceptance, 2026-12-06.
