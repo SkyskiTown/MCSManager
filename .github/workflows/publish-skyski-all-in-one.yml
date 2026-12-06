@@ -26,7 +26,7 @@ jobs:
           set -euo pipefail
           git merge-base --is-ancestor a2c34e84dcdce2c894edfe1a16c03716ec2a0869 HEAD
           git diff --name-only a2c34e84dcdce2c894edfe1a16c03716ec2a0869 HEAD | sort > /tmp/actual
-          printf '%s\n' .github/workflows/publish-skyski-all-in-one.yml README.md README.compose.md dockerfile/SKYSKI-ALL-IN-ONE.md | sort > /tmp/expected
+          printf '%s\n' .github/workflows/publish-skyski-all-in-one.yml README.md dockerfile/SKYSKI-ALL-IN-ONE.md | sort > /tmp/expected
           diff /tmp/expected /tmp/actual
           git diff --name-only eeadb619c23a7c7edf66d16ff11aa932dd6adae8 a2c34e84dcdce2c894edfe1a16c03716ec2a0869 | sort > /tmp/actual
           printf '%s\n' .github/workflows/skyski-all-in-one.yml common/test/integration/suites/security_instance.test.ts dockerfile/test-skyski-all-in-one.py | sort > /tmp/expected
@@ -48,7 +48,7 @@ jobs:
           test "$(cat ALL-IN-ONE-SOURCE.txt)" = eeadb619c23a7c7edf66d16ff11aa932dd6adae8
           docker load -i mcsmanager-v10.22.2-skyski-all-in-one-linux-amd64-docker.tar.gz
           docker image inspect --format '{{.Id}}' skyskitown/mcsmanager:v10.22.2-skyski | diff - ALL-IN-ONE-IMAGE-ID.txt
-      - name: Add only new verified assets to the existing release
+      - name: Publish verified single-image assets and retire superseded deployment files
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -56,12 +56,15 @@ jobs:
           tag=v10.22.2-skyski
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = 320ae29ecd1420f146d3b6e6f2b9ecceeba9b5c5
           release="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag")"
-          jq -e '.draft==false and .prerelease==false and .immutable!=true' <<< "$release"
-          for f in compose.yml DEPLOYMENT.md IMAGE_IDS.txt mcsmanager-v10.22.2-skyski-linux-amd64-docker.tar.gz SHA256SUMS.txt SOURCE_COMMIT.txt; do
-            jq -e --arg f "$f" '.assets | any(.name==$f and .size>0)' <<< "$release"
-          done
-          for f in dist/*; do
-            name="$(basename "$f")"
+          jq -e '.draft==false and .prerelease==false and .immutable!=true and .id==470247832' <<< "$release"
+          wanted=(ALL-IN-ONE-IMAGE-ID.txt ALL-IN-ONE-SHA256SUMS.txt ALL-IN-ONE-SOURCE.txt mcsmanager-v10.22.2-skyski-all-in-one-linux-amd64-docker.tar.gz)
+          legacy=(compose.yml DEPLOYMENT.md IMAGE_IDS.txt mcsmanager-v10.22.2-skyski-linux-amd64-docker.tar.gz SHA256SUMS.txt SOURCE_COMMIT.txt)
+          printf '%s\n' "${wanted[@]}" "${legacy[@]}" | sort > /tmp/allowed
+          jq -r '.assets[].name' <<< "$release" | sort > /tmp/current
+          test -z "$(comm -23 /tmp/current /tmp/allowed)"
+          for name in "${wanted[@]}"; do
+            f="dist/$name"
+            test -s "$f"
             digest="sha256:$(sha256sum "$f" | cut -d' ' -f1)"
             release="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag")"
             existing="$(jq -r --arg f "$name" '.assets[] | select(.name==$f) | .digest' <<< "$release")"
@@ -70,20 +73,39 @@ jobs:
             else
               test "$existing" = "$digest"
             fi
-            release="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag")"
+          done
+          # Verify every replacement against the tested archive before any deletion.
+          release="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag")"
+          for name in "${wanted[@]}"; do
+            digest="sha256:$(sha256sum "dist/$name" | cut -d' ' -f1)"
             jq -e --arg f "$name" --arg digest "$digest" '.assets | any(.name==$f and .digest==$digest and .size>0)' <<< "$release"
           done
-          release="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag")"
-          jq -r .body <<< "$release" > /tmp/release-notes.md
-          if ! grep -Fq 'All-in-one Docker image (recommended)' /tmp/release-notes.md; then
-            cat >> /tmp/release-notes.md <<'NOTES'
+          # Delete only the six explicitly superseded files, never the release/tag.
+          for name in "${legacy[@]}"; do
+            release="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag")"
+            id="$(jq -r --arg name "$name" '.assets[] | select(.name==$name) | .id' <<< "$release")"
+            if [ -n "$id" ]; then
+              gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$id"
+            fi
+          done
+          cat > /tmp/release-notes.md <<'NOTES'
+          # MCSManager v10.22.2-skyski
 
-          ## All-in-one Docker image (recommended)
+          Linux x86-64 一体化 Docker 镜像。Web 10.22.2 / Daemon 4.19.4，首次启动自动初始化并连接节点，无需 Compose 或手动初始化配置。不预装 Java，使用者自行安装所需运行时。
 
-          Added the verified single-container archive, three accompanying integrity/source files, and a simplified Debian deployment guide in the repository README. No Java runtime is bundled. First startup initializes Web, Daemon and the local node. Use bridge networking, TCP 23333, and a persistent /data volume. Console host-network mode is optional. The exact imported artifact passed native and Console regression, real manually installed Java 17/21 lifecycle and Minecraft 1.21.1 acceptance.
+          下载 all-in-one 镜像及三个完整性/来源文件，执行 SHA-256 校验后导入镜像。在 Docker 管理界面创建容器，使用 Bridge 网络、TCP 23333、持久化卷 /data、默认启动命令和非特权模式。仅限可信管理网络访问，首次访问创建管理员。
 
-          The original release tag and six original paired-image assets are unchanged. ALL-IN-ONE-SOURCE.txt identifies the later single-image build commit, which differs from the original tag. No existing asset is overwritten.
+          [Debian 一体化 Docker 部署与 Java 手动安装教程](https://github.com/SkyskiTown/MCSManager/blob/master/README.md)
+
+          验收：原生完整回归、真实 Console 联合操作、Java 17/21 手动安装和实例生命周期、Minecraft 1.21.1 真实生命周期通过。仅发布一体化镜像，原始 Git 标签不变；镜像的实际构建提交见 ALL-IN-ONE-SOURCE.txt。GitHub 自动生成的标签源码归档并非 Docker 镜像。
           NOTES
-            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file /tmp/release-notes.md
-          fi
-          echo 'PASS verified single-container release assets uploaded without replacing the original release'
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file /tmp/release-notes.md
+          release="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag")"
+          printf '%s\n' "${wanted[@]}" | sort > /tmp/wanted
+          jq -r '.assets[].name' <<< "$release" | sort > /tmp/current
+          diff /tmp/wanted /tmp/current
+          for name in "${wanted[@]}"; do
+            digest="sha256:$(sha256sum "dist/$name" | cut -d' ' -f1)"
+            jq -e --arg f "$name" --arg digest "$digest" '.assets | any(.name==$f and .digest==$digest and .size>0)' <<< "$release"
+          done
+          echo 'PASS release contains only the verified single-image archive and three integrity/source files'
