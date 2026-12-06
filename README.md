@@ -8,6 +8,8 @@
 
 ### 先看这里
 
+交互式一键部署脚本正在开发验收: [deploy-skyski.py](dockerfile/deploy-skyski.py) / [使用范围及说明](dockerfile/SKYSKI-INSTALLER.md)。正式发布前请勿直接用于生产; 下文为已验收镜像的手动部署参考。
+
 本项目专为 Skyski Console 统一管理而设计, Console 联动是正式部署的必要步骤, 不是可选功能。
 
 **必须按顺序完成第 1 至第 5 步。** 第 3、4 步的直接访问仅用于首次初始化和本地账户准备; 第 5 步完成后才算安装完成。之后统一从 Console 登录, 不再直接使用服务器 IP 及 23333 端口管理。第 6 步安装 Java、第 7 步创建游戏实例属于实际使用教程, 不影响 Console 联动本身。
