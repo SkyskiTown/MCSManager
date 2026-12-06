@@ -1,0 +1,89 @@
+name: Publish verified all-in-one Docker asset
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/publish-skyski-all-in-one.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: skyski-all-in-one-v10-22-2
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'SkyskiTown/MCSManager' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Confirm stable source and unchanged image inputs
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor a2c34e84dcdce2c894edfe1a16c03716ec2a0869 HEAD
+          git diff --name-only a2c34e84dcdce2c894edfe1a16c03716ec2a0869 HEAD | sort > /tmp/actual
+          printf '%s\n' .github/workflows/publish-skyski-all-in-one.yml README.md README.compose.md dockerfile/SKYSKI-ALL-IN-ONE.md | sort > /tmp/expected
+          diff /tmp/expected /tmp/actual
+          git diff --name-only eeadb619c23a7c7edf66d16ff11aa932dd6adae8 a2c34e84dcdce2c894edfe1a16c03716ec2a0869 | sort > /tmp/actual
+          printf '%s\n' .github/workflows/skyski-all-in-one.yml common/test/integration/suites/security_instance.test.ts dockerfile/test-skyski-all-in-one.py | sort > /tmp/expected
+          diff /tmp/expected /tmp/actual
+      - name: Retrieve exact previously accepted image archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run="$(gh api repos/$GITHUB_REPOSITORY/actions/runs/47560043754)"
+          jq -e '.head_sha=="eeadb619c23a7c7edf66d16ff11aa932dd6adae8" and .conclusion=="success"' <<< "$run"
+          meta="$(gh api repos/$GITHUB_REPOSITORY/actions/artifacts/15949153743)"
+          jq -e '.expired==false and .digest=="sha256:e71303552c7088519b7af02d14378dea29741ae56f5cf3dfe60cf331e790acb5" and .workflow_run.id==47560043754 and .workflow_run.head_sha=="eeadb619c23a7c7edf66d16ff11aa932dd6adae8"' <<< "$meta"
+          mkdir dist
+          gh run download 47560043754 --repo "$GITHUB_REPOSITORY" --name all-in-one-docker-candidate --dir dist
+          cd dist
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 4
+          sha256sum -c ALL-IN-ONE-SHA256SUMS.txt
+          test "$(cat ALL-IN-ONE-SOURCE.txt)" = eeadb619c23a7c7edf66d16ff11aa932dd6adae8
+          docker load -i mcsmanager-v10.22.2-skyski-all-in-one-linux-amd64-docker.tar.gz
+          docker image inspect --format '{{.Id}}' skyskitown/mcsmanager:v10.22.2-skyski | diff - ALL-IN-ONE-IMAGE-ID.txt
+      - name: Add only new verified assets to the existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=v10.22.2-skyski
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = 320ae29ecd1420f146d3b6e6f2b9ecceeba9b5c5
+          release="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag")"
+          jq -e '.draft==false and .prerelease==false and .immutable!=true' <<< "$release"
+          for f in compose.yml DEPLOYMENT.md IMAGE_IDS.txt mcsmanager-v10.22.2-skyski-linux-amd64-docker.tar.gz SHA256SUMS.txt SOURCE_COMMIT.txt; do
+            jq -e --arg f "$f" '.assets | any(.name==$f and .size>0)' <<< "$release"
+          done
+          for f in dist/*; do
+            name="$(basename "$f")"
+            digest="sha256:$(sha256sum "$f" | cut -d' ' -f1)"
+            release="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag")"
+            existing="$(jq -r --arg f "$name" '.assets[] | select(.name==$f) | .digest' <<< "$release")"
+            if [ -z "$existing" ]; then
+              gh release upload "$tag" "$f" --repo "$GITHUB_REPOSITORY"
+            else
+              test "$existing" = "$digest"
+            fi
+            release="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag")"
+            jq -e --arg f "$name" --arg digest "$digest" '.assets | any(.name==$f and .digest==$digest and .size>0)' <<< "$release"
+          done
+          release="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag")"
+          jq -r .body <<< "$release" > /tmp/release-notes.md
+          if ! grep -Fq 'All-in-one Docker image (recommended)' /tmp/release-notes.md; then
+            cat >> /tmp/release-notes.md <<'NOTES'
+
+          ## All-in-one Docker image (recommended)
+
+          Added the verified single-container archive, three accompanying integrity/source files, and a simplified Debian deployment guide in the repository README. No Java runtime is bundled. First startup initializes Web, Daemon and the local node. Use bridge networking, TCP 23333, and a persistent /data volume. Console host-network mode is optional. The exact imported artifact passed native and Console regression, real manually installed Java 17/21 lifecycle and Minecraft 1.21.1 acceptance.
+
+          The original release tag and six original paired-image assets are unchanged. ALL-IN-ONE-SOURCE.txt identifies the later single-image build commit, which differs from the original tag. No existing asset is overwritten.
+          NOTES
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file /tmp/release-notes.md
+          fi
+          echo 'PASS verified single-container release assets uploaded without replacing the original release'
