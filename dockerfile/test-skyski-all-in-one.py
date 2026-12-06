@@ -65,6 +65,65 @@ try:
     docker("exec",name,"ln","-sfn","jdk-21","/data/java/default")
     assert re.search(r"\b21\.",docker("exec",name,"java","--version"))
     print("PASS manually installed multiple real Java runtimes, absolute paths and default selection")
+    # An actual Java instance launched by the native panel/daemon API, not just
+    # java --version. No game download, proprietary license or unsafe test bypass.
+    source=r'''import java.nio.file.*;
+import java.util.*;
+class Probe {
+  public static void main(String[] args) throws Exception {
+    Path dir=Path.of("/data/java/probe-"+args[0]);
+    Files.createDirectories(dir);
+    Scanner input=new Scanner(System.in);
+    String run=UUID.randomUUID().toString();
+    Files.writeString(dir.resolve("run"),run);
+    Files.writeString(dir.resolve("version"),System.getProperty("java.version"));
+    while(input.hasNextLine()) {
+      String line=input.nextLine().trim();
+      if(line.equals("stop")) {
+        Files.writeString(dir.resolve("stopped"),run);
+        return;
+      }
+      if(line.equals("ping")) Files.writeString(dir.resolve("reply"),run);
+    }
+  }
+}'''
+    exec_node("require('fs').writeFileSync('/data/java/Probe.java',process.argv[1])",source)
+    def wait_value(fn,label,timeout=60):
+        end=time.monotonic()+timeout
+        while time.monotonic()<end:
+            value=fn()
+            if value:return value
+            time.sleep(.7)
+        raise AssertionError(label)
+    for version,_ in versions:
+        def read_probe(field):
+            return exec_node("const fs=require('fs');try{console.log(fs.readFileSync('/data/java/probe-'+process.argv[1]+'/'+process.argv[2],'utf8'))}catch(e){if(e.code!=='ENOENT')throw e}",version,field)
+        # Preserve native rate limits between independent requests.
+        time.sleep(1.1)
+        token=req("/api/auth/token")["data"]
+        result=req("/api/instance?daemonId="+before["id"]+"&token="+token,{"nickname":"Java "+version+" lifecycle","startCommand":"/data/java/jdk-"+version+"/bin/java /data/java/Probe.java "+version,"stopCommand":"stop","cwd":"","ie":"utf-8","oe":"utf-8","processType":"general","terminalOption":{"pty":False}})
+        assert result["status"]==200 and result["data"]["instanceUuid"],result["status"]
+        query="daemonId="+before["id"]+"&uuid="+result["data"]["instanceUuid"]+"&token="+token
+        def action(op,extra=""):
+            time.sleep(1.1)
+            response=req("/api/protected_instance/"+op+"?"+query+extra)
+            assert response["status"]==200,(op,response["status"])
+        def stopped():
+            return req("/api/instance?"+query)["data"]["status"]==0
+        action("open")
+        first=wait_value(lambda:read_probe("run"),"Java instance did not start")
+        assert read_probe("version").startswith(version+".")
+        action("command","&command=ping")
+        wait_value(lambda:read_probe("reply")==first,"Java instance did not receive command")
+        action("restart")
+        second=wait_value(lambda:(v if (v:=read_probe("run")) and v!=first else ""), "Java instance did not restart")
+        assert read_probe("stopped")==first
+        action("command","&command=ping")
+        wait_value(lambda:read_probe("reply")==second,"Restarted Java instance did not receive command")
+        action("stop")
+        wait_value(lambda:read_probe("stopped")==second,"Java instance did not stop cleanly")
+        wait_value(stopped,"Panel did not report stopped state")
+        print("PASS native instance lifecycle with manually installed Java "+version)
     docker("stop","--time","30",name)
     docker("rm",name)
     url,opener,req,status=create()

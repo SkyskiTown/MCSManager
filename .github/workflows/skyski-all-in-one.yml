@@ -37,7 +37,7 @@ jobs:
           java-version: '21'
       - name: Record test-only Java 21 location
         run: echo "AIO_TEST_JAVA21=$JAVA_HOME" >> "$GITHUB_ENV"
-      - name: Real zero-config boot without Java, manual multi-Java installation and persistence
+      - name: Real zero-config boot, manual multi-Java installation, native Java lifecycle and persistence
         run: python3 dockerfile/test-skyski-all-in-one.py
       - name: Export and reload actual image
         run: |
