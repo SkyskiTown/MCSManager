@@ -6,7 +6,7 @@
 
 CLI 等价: docker run -d --name mcsm -p 127.0.0.1:23333:23333 -v mcsm-data:/data --restart unless-stopped skyskitown/mcsmanager:v10.22.2-skyski
 
-Console 联动模式必须明确选择 Linux host 网络、设置 MCSM_SKYSKI_NETWORK=host, 停止容器后将持久化 Web 配置 httpIp 改为 127.0.0.1, 并按既有 Console OIDC/网关、账户预绑定文档配置。不能自动推断生产域名、身份及密钥。本镜像已通过真实 Console 联合及 Minecraft 1.21.1 验收, 正式发布仅提供一体化部署镜像。Java 安装及完整步骤见仓库首页 README, 附件是否已上传以 Release 页面为准。
+本项目正式部署必须接入 Skyski Console, 前述 Bridge 模式仅用于首次初始化。Console 联动模式必须明确选择 Linux host 网络、设置 MCSM_SKYSKI_NETWORK=host, 停止容器后将持久化 Web 配置 httpIp 改为 127.0.0.1, 并按既有 Console OIDC/网关、账户预绑定文档配置。不能自动推断生产域名、身份及密钥。本镜像已通过真实 Console 联合及 Minecraft 1.21.1 验收, 正式发布仅提供一体化部署镜像。Console 必做接入步骤及 Java 安装完整教程见仓库首页 README, 附件是否已上传以 Release 页面为准。
 
 ## 手动安装和切换 Java
 

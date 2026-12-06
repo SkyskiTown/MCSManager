@@ -3,20 +3,22 @@
 ## Debian Docker 一体化安装教程 (新手版)
 
 当前版本: v10.22.2-skyski (Web 10.22.2 / Daemon 4.19.4)  
-适用环境: Debian/Linux x86-64, 已安装 Docker。  
-安装方式: 导入一体化镜像, 创建容器, 打开浏览器。无需 Compose, 无需在 Debian 安装 Node.js 或 Java, 无需手动建立节点。镜像不预装 Java, 需要运行 Java 游戏时再自行安装。
+适用环境: 同一台 Debian/Linux x86-64 服务器, 已安装 Docker, 运行 Skyski Console 和 Nginx。  
+安装方式: 导入一体化镜像, 初始化管理员, 接入 Skyski Console 统一鉴权, 最后通过 Console 进入 MCSManager。MCSManager 本身无需 Compose, 无需在 Debian 安装 Node.js 或 Java, 无需手动建立节点。镜像不预装 Java, 需要运行 Java 游戏时再自行安装。
 
 ### 先看这里
 
-如果服务器已经装好 Docker, 而且有 Docker 图形管理界面, 只需要完成第 1 至第 4 步即可打开 MCSManager。第 5 步安装 Java 是为了运行游戏, 不影响面板正常使用。SSH 远程访问和 Skyski Console 联动均为可选功能。
+本项目专为 Skyski Console 统一管理而设计, Console 联动是正式部署的必要步骤, 不是可选功能。
+
+**必须按顺序完成第 1 至第 5 步。** 第 3、4 步的直接访问仅用于首次初始化和本地账户准备; 第 5 步完成后才算安装完成。之后统一从 Console 登录, 不再直接使用服务器 IP 及 23333 端口管理。第 6 步安装 Java、第 7 步创建游戏实例属于实际使用教程, 不影响 Console 联动本身。
 
 本文以服务器局域网 IP 地址 192.168.1.100 为例。请把它换成你自己的服务器地址, 不要照抄示例 IP。不同 Docker 管理界面的按钮名称可能不同, 但填写的内容相同。
 
-## 第 1 步: 确认服务器已经安装 Docker
+## 第 1 步: 准备 Docker 和 Skyski Console
 
 服务器是实际运行 Debian 和 MCSManager 的电脑; 你日常使用的 Windows 电脑或手机只是用浏览器打开管理页面。
 
-如果服务器已经有 Docker 管理界面, 能看到镜像、容器和存储卷等栏目, 跳到第 2 步。
+如果服务器已经有 Docker 管理界面, 能看到镜像、容器和存储卷等栏目, 无需重复安装 Docker, 继续确认下面的 Console 准备条件。
 
 如果使用的是纯 Debian, 可以打开 Debian 终端, 输入:
 
@@ -29,6 +31,12 @@ docker --version
 在 Debian 终端运行 hostname -I 可查看服务器 IP 地址。通常使用与你电脑在同一局域网的 IP, 而不是 Docker 自己创建的网段。也可以在路由器的设备列表里查看。
 
 本文的 Debian 终端命令需要有 Docker 操作权限。如果出现 permission denied, 使用有权限的管理员账户, 或在 Docker 命令前加 sudo。不要为了访问 Docker 而随意给其他人管理员权限。
+
+### 确认 Console 已就绪 (必须)
+
+如果尚未部署 Console, 先打开 [Skyski-Console 私密仓库](https://github.com/SkyskiTown/Skyski-Console), 按其部署教程完成 Console 安装, 使用支持 MCSManager 联动的版本。已有 Console 时不要重新初始化数据库或管理员。
+
+确认自己的 Console HTTPS 网址可以打开, 管理员可以登录并通过二步验证, 同一台服务器上的 Nginx 可以正常提供 HTTPS。若上述条件未满足, 先完成 Console 部署, 再继续第 2 步。第 5 步将说明如何注册服务、配置单点登录和代理, 不必现在提前填写。
 
 ## 第 2 步: 下载镜像并导入
 
@@ -88,7 +96,7 @@ docker image inspect --format '{{.Id}}' skyskitown/mcsmanager:v10.22.2-skyski | 
 
 这是离线镜像, 不需要通过 Docker Hub 搜索、拉取或重新构建。
 
-## 第 3 步: 创建容器
+## 第 3 步: 创建初始化用容器
 
 ### 3.1. 在 Docker 图形界面填写设置
 
@@ -125,7 +133,7 @@ sudo install -d -m 0700 -o 1000 -g 1000 /opt/mcsm-data
 
 随后在界面将 /opt/mcsm-data (服务器路径) 对应到 /data (容器路径)。不要用 chmod 777, 也不要把其他服务的数据目录挂载进去。
 
-**网络安全:** 本例适用于没有将管理端口对公网开放的可信家庭局域网。如果界面没有端口绑定地址选项, 默认映射可能监听所有网卡。请确保服务器的 Docker 防火墙规则、路由器和云安全组均未将 23333 开放到互联网。仅允许可信管理电脑访问。不要单靠 UFW 的普通入站规则判断 Docker 端口已被阻止。如果是公网服务器或不可信网络, 使用后面的可选 SSH 访问方式。
+**网络安全:** 本步骤仅用于临时初始化管理员, 并非正式网络配置。本例适用于没有将管理端口对公网开放的可信家庭局域网。如果界面没有端口绑定地址选项, 默认映射可能监听所有网卡。请确保服务器的 Docker 防火墙规则、路由器和云安全组均未将 23333 开放到互联网。仅允许可信管理电脑访问。不要单靠 UFW 的普通入站规则判断 Docker 端口已被阻止。如果是公网服务器或不可信网络, 使用文末故障排查中的临时 SSH 隧道访问方式。
 
 检查设置无误后, 点击创建并启动。无需手动配置 Web、Daemon 或节点密钥。
 
@@ -147,7 +155,9 @@ docker run -d --name MCSManager \
 
 如果需要使用 SSH 隧道, 则在创建容器时将上述命令的 192.168.1.100 改成 127.0.0.1, 不要同时映射两种地址。
 
-## 第 4 步: 打开 MCSManager 并创建管理员
+注意: 第 5 步将保留原数据卷并重新创建正式容器, 使用 Host 网络和 Console 鉴权。初始化完成后不要长期保留直接对局域网开放的管理端口。
+
+## 第 4 步: 首次初始化 MCSManager 管理员
 
 容器启动后, 在 Docker 管理界面确认状态为运行中。首次启动会自动生成配置、节点密钥并建立 Web 与 Daemon 的连接。
 
@@ -168,201 +178,19 @@ http://192.168.1.100:23333/
 
 没有默认管理员账号或密码, 也不需要自己添加节点。不要将管理员密码告诉他人。
 
-到这里, MCSManager 已经部署完成。如果只是安装和打开管理面板, 不需要继续安装 Java, 也不需要执行 SSH 或 Console 配置。
+到这里仅完成了首次初始化, 还没有完成正式部署。请立即继续第 5 步, 将这个本地管理员绑定到 Console 管理员, 启用统一鉴权。需要普通用户时, 可在此时创建对应的本地账户并分配实例权限。
 
-如果打不开网页, 先看第 8 步故障排查。
+如果打不开网页, 先看第 9 步故障排查。
 
-## 第 5 步: 手动安装 Java (需要运行 Java 游戏时)
+## 第 5 步: 接入 Skyski Console (必须)
 
-MCSManager 不预装任何 Java 版本。Java 是运行 Minecraft / Spigot 等 Java 服务端所需的程序, 而不是管理面板的依赖。
-
-不同游戏版本需要的 Java 版本可能不同, 例如此次实测的 Minecraft 1.21.1 使用 Java 21。下面以安装 Java 17 为例, 你可以按需要安装其他兼容版本。不要把示例版本当成所有游戏的要求。
-
-### 5.1. 下载 Java
-
-1. 打开 [Eclipse Adoptium 下载页面](https://adoptium.net/temurin/releases/)。
-2. 选择 Java 版本, 例如 17 或 21。
-3. 操作系统选择 Linux, 架构选择 x64。
-4. 类型可选择 JDK (本教程采用 JDK)。
-5. 下载 .tar.gz 格式的压缩包, 并记录同一文件的官方 SHA-256 校验值。
-
-Windows 版 .msi、.exe 或 ARM/aarch64 版不能用于这个 Linux x86-64 容器。
-
-### 5.2. 进入容器并安装
-
-方法 A: 使用 Docker 图形管理界面。
-
-在 Adoptium 下载页复制所选 .tar.gz 文件的实际下载链接。在 Docker 管理界面打开 MCSManager 容器, 点击终端/控制台/Exec, 选择 sh。
-
-下列命令在容器终端内执行。先把 "你的Java压缩包实际下载链接" 替换成刚才复制的完整 HTTPS 链接, 保留双引号。
-
-```bash
-curl -fL "你的Java压缩包实际下载链接" -o /tmp/your-jdk.tar.gz
-sha256sum /tmp/your-jdk.tar.gz
-```
-
-输出的校验值与下载页提供的 SHA-256 相同后, 再执行:
-
-```bash
-mkdir -p /data/java/jdk-17
-tar --no-same-owner -xzf /tmp/your-jdk.tar.gz -C /data/java/jdk-17 --strip-components=1
-/data/java/jdk-17/bin/java -version
-```
-
-看到 Java 17 的版本信息即表示安装成功。若安装 Java 21, 将三行命令里的 jdk-17 全部替换成 jdk-21。
-
-上述解压方式适用于有一个顶层目录的 Adoptium 压缩包。如果使用其他发行商的压缩包, 先检查目录结构; 没有顶层目录时删除 --strip-components=1。不要把新版本解压到已有 Java 的目录里。
-
-方法 B: 文件已下载到 Debian 服务器, 或容器不能联网。
-
-将 Java 压缩包复制到 Debian 服务器, 在文件所在文件夹打开终端。为了方便, 可以先将下载的压缩包重命名为 your-jdk.tar.gz。
-
-以下命令在 Debian 服务器终端执行, 不是容器终端:
-
-```bash
-sha256sum your-jdk.tar.gz
-```
-
-与官方校验值核对一致后执行:
-
-```bash
-docker exec MCSManager mkdir -p /data/java/jdk-17
-docker exec -i MCSManager tar --no-same-owner -xzf - -C /data/java/jdk-17 --strip-components=1 < your-jdk.tar.gz
-docker exec MCSManager /data/java/jdk-17/bin/java -version
-```
-
-两种方法任选一种。看到版本号即可, 无需重启 MCSManager。
-
-### 5.3. 安装多个 Java 版本 (可选)
-
-安装 Java 17 和 Java 21 后, 它们分别位于:
-
-```text
-/data/java/jdk-17/bin/java
-/data/java/jdk-21/bin/java
-```
-
-它们互不冲突。可以继续安装其他兼容版本, 只需使用不同的安装目录。
-
-如果希望直接输入 java 而不必填写完整路径, 在容器终端执行:
-
-```bash
-ln -sfn jdk-17 /data/java/default
-java -version
-```
-
-这会将 Java 17 设为默认版本。希望改为 Java 21 时, 将第一行的 jdk-17 换成 jdk-21 后重新执行。已经运行的游戏不会立即改变 Java 版本, 需正常停止后再启动。
-
-推荐给每个游戏实例填写具体的 Java 路径, 这样切换默认版本也不会影响其他实例。
-
-Java 安装目录 /data/java 属于持久化存储卷。保留原来的 /data 卷, 重建容器后已安装的 Java 也会保留。不要在容器内用 apt 安装 Java 后期望其能自动随卷保存。
-
-## 第 6 步: 创建 Minecraft / Spigot 实例 (可选)
-
-先根据所用服务端的版本选择并安装合适的 Java。
-
-1. 登录 MCSManager, 进入实例管理, 创建普通进程实例。
-2. 选择自动生成的本地节点, 设置实例名称, 例如 Minecraft。
-3. 在实例的文件管理中上传你的服务端文件, 例如 server.jar。
-4. 在实例设置的启动命令中填写:
-
-```bash
-/data/java/jdk-21/bin/java -Xms512M -Xmx2G -jar server.jar nogui
-```
-
-这条命令以 Java 21 为例。若游戏要求其他 Java 版本, 将 Java 路径改成已安装的实际路径; server.jar 改成你的实际服务端文件名。2G 是示例最大堆内存, 请根据服务器可用内存调整。停止命令填写 stop。
-
-按照游戏服务端的许可和 EULA 要求完成首次初始化。点击启动, 在终端中查看服务端是否正常完成启动。
-
-如果希望其他玩家连接游戏, 在 Docker 管理界面为容器额外映射游戏使用的端口, 例如 TCP 25565 -> 25565, 游戏的 server-ip 通常留空以监听容器网卡。如果管理界面要求重建容器才能增加端口, 请先正常停止游戏, 保留并重新挂载原来的 /data 卷。不要删除存储卷。
-
-玩家连接地址使用服务器 IP 和实际游戏端口, 而不是管理页面的 23333 端口。只开放实际需要的游戏端口, 不对外开放管理端口。公网访问另需考虑防火墙、路由及安全设置。
-
-## 第 7 步: 日常使用与备份
-
-在 Docker 管理界面, 点击 MCSManager 容器可以查看运行状态和日志。启动和停止容器与启动和停止游戏实例不同。
-
-关闭容器前, 先在 MCSManager 网页内正常停止所有游戏, 确认游戏保存完成, 再点击 Docker 的停止按钮。若使用 Debian 终端:
-
-```bash
-docker stop -t 30 MCSManager
-```
-
-重新启动已创建的容器:
-
-```bash
-docker start MCSManager
-```
-
-不要随意点击删除存储卷、清除数据或重置配置。重新安装容器时, 继续使用原 mcsm-data 卷。不同版本升级前先备份, 不使用官方在线更新替换本适配版。
-
-### 7.1. 备份 (建议)
-
-如果管理界面提供存储卷备份功能, 在正常停止所有实例和容器后, 备份 mcsm-data 卷或挂载至 /data 的实际服务器文件夹。不要仅备份镜像; 镜像本身不含你的账号和游戏数据。
-
-使用命名卷 mcsm-data 时, 也可在 Debian 服务器的管理员终端执行:
-
-```bash
-sudo install -d -m 0700 /var/backups/skyski-mcsm
-BACKUP="mcsm-data-$(date +%Y%m%d-%H%M%S).tar.gz"
-sudo docker run --rm --user 0:0 --entrypoint tar \
-  -v mcsm-data:/data:ro \
-  -v /var/backups/skyski-mcsm:/backup \
-  skyskitown/mcsmanager:v10.22.2-skyski \
-  -czf "/backup/$BACKUP" -C /data .
-sudo chmod 600 "/var/backups/skyski-mcsm/$BACKUP"
-sudo sha256sum "/var/backups/skyski-mcsm/$BACKUP"
-```
-
-备份文件位于 /var/backups/skyski-mcsm, 文件名包含时间, 不会覆盖正常情况下的上一次备份。将备份另存至安全磁盘, 不要公开备份内容。以上备份命令只适用于名为 mcsm-data 的命名卷; 如果使用文件夹挂载, 应备份实际文件夹。
-
-备份完成后再启动容器。恢复时应先在新卷中解包检查, 保留原卷以便回退, 不在容器运行中覆盖数据。接入 Console 后还需备份其自身数据及配置。
-
-## 第 8 步: 常见问题
-
-| 遇到的问题 | 怎么处理 |
-| --- | --- |
-| 镜像列表里没有 MCSManager | 确认导入的是 all-in-one 镜像文件, 不是源码压缩包 |
-| 容器启动后立即停止 | 打开容器日志, 检查 /data 是否有读写权限; 不修改默认启动命令 |
-| 网页打不开 | 确认容器运行中、IP 正确、TCP 23333 已映射、电脑能连接该服务器; 本机绑定时使用后面的 SSH 隧道 |
-| 管理员初始化失败 | 按页面密码规则设置密码, 重新查看错误提示 |
-| 节点未连接 | 查看容器日志, 不对外映射 24444, 不随意重置节点密钥 |
-| java: not found | 本镜像没有预装 Java; 按第 5 步安装, 使用绝对路径或设置默认版本 |
-| 游戏启动失败 | 核对 Java 版本、启动命令、实际 jar 文件名和内存 |
-| 玩家连不上游戏 | 检查游戏是否启动、游戏端口是否映射及防火墙设置 |
-| 重建容器后要求重新初始化 | 可能选错了存储卷; 停止容器, 找回原卷, 不要删除旧数据 |
-
-## 可选 A: SSH 远程安全访问 (局域网正常使用可跳过)
-
-SSH 隧道用于安全访问仅绑定在服务器本机的管理页面。如果在不可信网络或公网服务器上部署, 创建容器时将管理端口绑定到 127.0.0.1, 而不是直接对外开放。
-
-前提: Debian 服务器已经启用 SSH 服务, 你的电脑能够连接该 SSH 服务, 并且你有服务器登录账户。SSH 登录用户名不是 MCSManager 管理员用户名。
-
-例如服务器地址为 192.168.1.100, Debian 登录用户名为 kevin。在你自己的 Windows 电脑上打开 PowerShell 或终端, 输入:
-
-```bash
-ssh -N -L 23333:127.0.0.1:23333 kevin@192.168.1.100
-```
-
-把 kevin 换成自己的 Debian 登录用户名, 把 192.168.1.100 换成实际服务器地址。首次连接应核对服务器 SSH 主机指纹, 再确认连接, 按要求输入登录密码或使用 SSH 密钥。若 SSH 使用其他端口, 按实际情况增加 -p 参数。
-
-这条命令的意思是: 让你的电脑把本机 23333 端口的浏览器请求, 通过加密 SSH 连接转交给服务器本机的 23333 端口。-N 表示不打开远程命令窗口, -L 表示本地端口转发。
-
-建立连接后, 终端可能没有任何输出, 这是正常的。保持终端窗口打开, 在自己电脑的浏览器访问 http://127.0.0.1:23333/ 。关闭终端或按 Ctrl+C 即结束隧道。
-
-如果自己电脑的 23333 端口被占用, 可以把 -L 后面第一个 23333 改为 23334, 然后浏览器访问 http://127.0.0.1:23334/ 。后面的服务器端口保持 23333。
-
-仅需要家庭局域网直接访问时, 不必执行本节。
-
-## 可选 B: 接入 Skyski Console (已有 Console 的用户)
-
-本节是给已经部署 Skyski Console、希望通过 Console 统一登录 MCSManager 的用户准备的。没有 Console 的用户可以跳过, 不影响 MCSManager 独立使用。
+这是正式安装的必要步骤。完成前面首次初始化后, 必须完成本节才能将 MCSManager 正式接入 Skyski Console。如果尚未安装 Console, 请返回第 1 步完成准备工作。
 
 完成本节后, 访问 Console, 输入 Console 账号密码和二步验证码, 点击 MCSManager 卡片, 即可进入已绑定的 MCSManager 账户。普通用户仍只能使用管理员分配的实例, 不会因为拥有 Console 账户而自动获得 MCSManager 管理权限。
 
-### B.1. 准备工作: 先确认这几件事
+### 5.1. 准备工作: 先确认这几件事
 
-本教程以 Console 和 MCSManager 都部署在同一台 Debian 服务器, Console 使用本仓库的 Docker Compose 部署, Nginx 运行在宿主机为例。已有其他部署方式时, 请使用实际的服务管理方式, 不要重新安装 Console 或替换现有数据。
+本教程以 Console 和 MCSManager 都部署在同一台 Debian 服务器, Console 使用 Skyski-Console 仓库的 Docker Compose 部署, Nginx 运行在宿主机为例。已有其他部署方式时, 请使用实际的服务管理方式, 不要重新安装 Console 或替换现有数据。
 
 | 项目 | 本教程示例 |
 | --- | --- |
@@ -378,15 +206,15 @@ ssh -N -L 23333:127.0.0.1:23333 kevin@192.168.1.100
 
 开始前:
 
-1. 先按正文第 1 至第 4 步完成 MCSManager 独立部署, 可以正常登录管理员并看到本地节点。
+1. 先按正文第 1 至第 4 步完成 MCSManager 临时初始化, 可以正常登录管理员并看到本地节点。
 2. 确认 Console 已可正常登录、完成二步验证, 并可以通过 HTTPS 访问。
 3. 确认 Console 已更新到支持 MCSManager 联动的源码版本, 而不是最初的仅代理鉴权版本。参阅 [Skyski-Console 私密仓库](https://github.com/SkyskiTown/Skyski-Console), 需要仓库访问权限。
 4. 在域名 DNS 管理页面为 MCSManager 添加指向服务器的记录, 并确认 Nginx 使用的可信 HTTPS 证书覆盖 Console 和 MCSManager 两个域名。已有通配符证书时也要检查实际覆盖范围。不要为了完成这一步关闭证书检查。
-5. 先停止全部游戏实例, 按正文第 7 步备份 MCSManager 的 /data 卷。同时备份 Console 的数据卷、.env、服务域名配置和 Nginx 配置; 不要重新生成 Console 主密钥。
+5. 先停止全部游戏实例, 按正文第 8 步备份 MCSManager 的 /data 卷。同时备份 Console 的数据卷、.env、服务域名配置和 Nginx 配置; 不要重新生成 Console 主密钥。
 
 本节涉及服务器配置, 建议在维护时段操作。过程中不要将未完成鉴权的 MCSManager 管理端口开放到公网。
 
-### B.2. 在 Console 网页添加 MCSManager 服务
+### 5.2. 在 Console 网页添加 MCSManager 服务
 
 在自己的电脑浏览器操作:
 
@@ -407,7 +235,7 @@ ssh -N -L 23333:127.0.0.1:23333 kevin@192.168.1.100
 
 此时工作台可能已经出现 MCSManager 卡片, 但先不要点击它。添加卡片并不会自动配置 DNS、Nginx 或单点登录。
 
-### B.3. 创建三个独立的密钥
+### 5.3. 创建三个独立的密钥
 
 在 Debian 服务器终端执行以下命令, 每一行会显示一个随机字符串:
 
@@ -427,7 +255,7 @@ openssl rand -hex 32
 
 三个值必须不同, 也不能与 Console 原有 CONSOLE_PROXY_KEY 或其他服务的密钥相同。请将它们保存在自己可访问的安全位置, 不要截图发给他人, 不要上传 GitHub。后面每次看到对应名称时, 填入这一次生成的同一个值, 不要重新生成。
 
-### B.4. 配置 Console 的单点登录
+### 5.4. 配置 Console 的单点登录
 
 在 Debian 服务器上进入已经部署的 Console 项目目录。以下路径是示例, 换成实际包含 compose.yaml、.env 和 deploy 目录的位置:
 
@@ -472,7 +300,7 @@ docker compose ps
 
 若当前 Console 镜像还未包含联动代码, 先按 Console 仓库的实际升级说明构建和验收, 再重建容器。上述命令使用原来的 Console 数据卷, 不要执行 docker compose down -v。Console 重建可能暂时中断已有管理会话。重新打开 Console 网页, 确认仍能登录, 并访问 https://console.skyski.top/.well-known/openid-configuration (换成实际域名); 正常情况下会显示一份包含 issuer 等字段的 JSON。该地址的 issuer 应与实际 Console HTTPS 网址一致。
 
-### B.5. 找到需要绑定的账户
+### 5.5. 找到需要绑定的账户
 
 这里的“绑定”是把已经存在的 Console 用户和已经存在的 MCSManager 用户明确对应起来, 不需要两边用户名相同, 不会共享密码。
 
@@ -485,11 +313,11 @@ docker compose ps
 
 例如, Console 管理员对应 MCSManager 的 admin, 某个 Console 普通用户对应 MCSManager 的 playeradmin。这里只是举例, 不要照抄不存在的用户。
 
-如需普通用户, 先在 MCSManager 独立模式下创建实际账户, 为其分配所需实例权限, 并在 Console 中授予该用户 MCSManager 服务访问权。每个 Console 身份只能绑定一个 MCSManager 账户。至少要正确绑定一个 MCSManager 管理员, 普通用户不应绑定管理员账户。
+如需普通用户, 先在第 4 步的临时初始化模式下创建实际账户, 为其分配所需实例权限, 并在 Console 中授予该用户 MCSManager 服务访问权。每个 Console 身份只能绑定一个 MCSManager 账户。至少要正确绑定一个 MCSManager 管理员, 普通用户不应绑定管理员账户。
 
-### B.6. 修改 MCSManager 的配置 (不用手工编辑 JSON)
+### 5.6. 修改 MCSManager 的配置 (不用手工编辑 JSON)
 
-接下来会停止原容器并修改持久化数据, 不会删除原来的账户、实例、Java 或节点密钥。请确认已完成 B.1 的备份, 且没有游戏正在运行。
+接下来会停止原容器并修改持久化数据, 不会删除原来的账户、实例、Java 或节点密钥。请确认已完成 5.1 的备份, 且没有游戏正在运行。
 
 在 Debian 服务器终端执行:
 
@@ -615,9 +443,9 @@ PY
 
 上述命令专门适用于正文默认的 mcsm-data 命名卷。使用文件夹挂载时, 需将卷检查和挂载参数调整到原来的真实目录, 不可直接照抄。辅助命令是依据已验收的配置结构编写的部署辅助工具, 尚未在实际 Debian 服务器上逐条实测。
 
-### B.7. 重新创建 MCSManager 容器
+### 5.7. 重新创建 MCSManager 容器
 
-之前独立运行时使用 Bridge 网络, Console 联动需要 Host 网络, 让 Nginx 与 Console 能够在同一台服务器上访问 MCSManager 的本地管理端口。
+之前临时初始化时使用 Bridge 网络, Console 联动需要 Host 网络, 让 Nginx 与 Console 能够在同一台服务器上访问 MCSManager 的本地管理端口。
 
 在 Docker 图形管理界面先确认原容器已经停止、原数据卷仍存在, 再删除旧容器 (不要勾选删除卷/数据), 使用同一张镜像重新创建:
 
@@ -639,20 +467,20 @@ PY
 | --- | --- |
 | MCSM_SKYSKI_NETWORK | host |
 | SKYSKI_MCSM_GATEWAY_HOST | mcsm.skyski.top (实际域名) |
-| SKYSKI_MCSM_GATEWAY_KEY | B.3 生成的网关密钥 |
+| SKYSKI_MCSM_GATEWAY_KEY | 5.3 生成的网关密钥 |
 | SKYSKI_MCSM_CONSOLE_PORT | 8090 (实际 Console 内部端口) |
 | SKYSKI_MCSM_SOCKET_ENABLED | 1 |
 | SKYSKI_MCSM_FILES_ENABLED | 1 |
 | SKYSKI_MCSM_CHUNKS_ENABLED | 1 |
-| SKYSKI_MCSM_CHUNK_KEY | B.3 生成的分片传输密钥 |
+| SKYSKI_MCSM_CHUNK_KEY | 5.3 生成的分片传输密钥 |
 
-不要把 OIDC 客户端密钥填进网关或分片密钥位置。OIDC 密钥已在 B.6 写入 Web 配置。上述开关允许通过 Console 管理实例终端和文件, Nginx 也需要启用对应代理。
+不要把 OIDC 客户端密钥填进网关或分片密钥位置。OIDC 密钥已在 5.6 写入 Web 配置。上述开关允许通过 Console 管理实例终端和文件, Nginx 也需要启用对应代理。
 
 点击创建并启动, 确认容器正在运行。此时网页不应再通过服务器局域网 IP 直接打开, 这是正常的安全设计。管理端口只允许本机代理访问, 无需映射 23333 或 24444。
 
 如果使用纯 Debian 终端, 可用环境变量文件和 docker run 实现相同配置; 本节以图形界面为主。不要将真实密钥作为 docker run 命令行参数保存在终端历史中。
 
-### B.8. 配置 Nginx 反向代理
+### 5.8. 配置 Nginx 反向代理
 
 Nginx 负责接收实际 HTTPS 域名的访问请求, 先让 Console 核验身份, 再转交给本机 MCSManager。不要用一个不带鉴权的普通反向代理规则代替它。
 
@@ -714,7 +542,7 @@ values = json.loads(subprocess.check_output(
     ["docker","compose","exec","-T","console","python","-c",code],text=True))
 if not all(values[k] for k in ("CONSOLE_DOMAIN","CONSOLE_PROXY_KEY",
           "SKYSKI_MCSM_GATEWAY_KEY","SKYSKI_MCSM_GATEWAY_HOST")):
-    raise SystemExit("Console 缺少必要配置, 请检查 B.4。")
+    raise SystemExit("Console 缺少必要配置, 请检查 5.4。")
 if values["SKYSKI_MCSM_SOCKET_ENABLED"]!="1" or values["SKYSKI_MCSM_FILES_ENABLED"]!="1":
     raise SystemExit("终端或文件代理开关尚未启用。")
 env = {**os.environ,**values}
@@ -758,7 +586,7 @@ sudo nginx -t
 
 恢复校验通过后再排查候选配置。若原来不是上述配置路径或使用了其他代理方式, 请按实际情况备份和修改, 不要执行这些示例覆盖命令。确保备份文件不会被 Nginx 的 include 规则加载。
 
-### B.9. 打开 Console 检查联动是否完成
+### 5.9. 打开 Console 检查联动是否完成
 
 在自己的电脑浏览器执行以下检查:
 
@@ -770,7 +598,7 @@ sudo nginx -t
 6. 在测试实例中确认终端输入输出、文件上传和下载正常。退出 Console 后, 旧的管理会话和终端连接应失效。
 7. 在另一浏览器的未登录窗口访问实际 MCSManager 域名, 应跳转至 Console 登录。直接访问服务器管理端口不应绕过鉴权。
 
-至此 Console 联动完成。
+**至此 MCSManager 与 Skyski Console 正式部署完成。** 以后通过 Console 的 HTTPS 网址统一进入 MCSManager, 不再通过服务器 IP 及管理端口直接登录。接下来如需运行 Java 游戏, 继续第 6、7 步。
 
 如果出现以下情况:
 
@@ -783,9 +611,191 @@ sudo nginx -t
 | 终端或上传失败 | 核对三个功能开关、分片密钥及 Nginx 生成的对应代理 |
 | 原有账号或实例不见了 | 检查是否挂载了原 /data 卷; 停止容器, 不要重置或删除旧卷 |
 
-如果需要暂时恢复独立运行, 先正常停止游戏与容器, 恢复 B.1 的 MCSManager 配置/数据备份及原网络和端口设置, 恢复相应的 Console/Nginx 配置。不要只清空网关密钥后直接启动 SSO-only 配置, 也不要公开原管理端口作为临时解决方案。
+如果接入失败需要暂时回退至初始化状态, 先正常停止游戏与容器, 恢复 5.1 的 MCSManager 配置/数据备份及原网络和端口设置, 恢复相应的 Console/Nginx 配置。不要只清空网关密钥后直接启动 SSO-only 配置, 也不要公开原管理端口作为临时解决方案。
 
 本节按已验收的一体化镜像、Console 现有配置字段和 Nginx 生成器编写, 真实 Console SSO、浏览器、文件、终端和权限隔离已通过 CI 验收。具体 Debian 生产环境、域名、证书及本节辅助命令尚未逐项实机验证; 接入生产前先检查并备份。
+
+## 第 6 步: 手动安装 Java (需要运行 Java 游戏时)
+
+完成第 5 步 Console 正式接入后, 就可以按需要安装 Java。MCSManager 不预装任何 Java 版本。Java 是运行 Minecraft / Spigot 等 Java 服务端所需的程序, 而不是管理面板的依赖。
+
+不同游戏版本需要的 Java 版本可能不同, 例如此次实测的 Minecraft 1.21.1 使用 Java 21。下面以安装 Java 17 为例, 你可以按需要安装其他兼容版本。不要把示例版本当成所有游戏的要求。
+
+### 6.1. 下载 Java
+
+1. 打开 [Eclipse Adoptium 下载页面](https://adoptium.net/temurin/releases/)。
+2. 选择 Java 版本, 例如 17 或 21。
+3. 操作系统选择 Linux, 架构选择 x64。
+4. 类型可选择 JDK (本教程采用 JDK)。
+5. 下载 .tar.gz 格式的压缩包, 并记录同一文件的官方 SHA-256 校验值。
+
+Windows 版 .msi、.exe 或 ARM/aarch64 版不能用于这个 Linux x86-64 容器。
+
+### 6.2. 进入容器并安装
+
+方法 A: 使用 Docker 图形管理界面。
+
+在 Adoptium 下载页复制所选 .tar.gz 文件的实际下载链接。在 Docker 管理界面打开 MCSManager 容器, 点击终端/控制台/Exec, 选择 sh。
+
+下列命令在容器终端内执行。先把 "你的Java压缩包实际下载链接" 替换成刚才复制的完整 HTTPS 链接, 保留双引号。
+
+```bash
+curl -fL "你的Java压缩包实际下载链接" -o /tmp/your-jdk.tar.gz
+sha256sum /tmp/your-jdk.tar.gz
+```
+
+输出的校验值与下载页提供的 SHA-256 相同后, 再执行:
+
+```bash
+mkdir -p /data/java/jdk-17
+tar --no-same-owner -xzf /tmp/your-jdk.tar.gz -C /data/java/jdk-17 --strip-components=1
+/data/java/jdk-17/bin/java -version
+```
+
+看到 Java 17 的版本信息即表示安装成功。若安装 Java 21, 将三行命令里的 jdk-17 全部替换成 jdk-21。
+
+上述解压方式适用于有一个顶层目录的 Adoptium 压缩包。如果使用其他发行商的压缩包, 先检查目录结构; 没有顶层目录时删除 --strip-components=1。不要把新版本解压到已有 Java 的目录里。
+
+方法 B: 文件已下载到 Debian 服务器, 或容器不能联网。
+
+将 Java 压缩包复制到 Debian 服务器, 在文件所在文件夹打开终端。为了方便, 可以先将下载的压缩包重命名为 your-jdk.tar.gz。
+
+以下命令在 Debian 服务器终端执行, 不是容器终端:
+
+```bash
+sha256sum your-jdk.tar.gz
+```
+
+与官方校验值核对一致后执行:
+
+```bash
+docker exec MCSManager mkdir -p /data/java/jdk-17
+docker exec -i MCSManager tar --no-same-owner -xzf - -C /data/java/jdk-17 --strip-components=1 < your-jdk.tar.gz
+docker exec MCSManager /data/java/jdk-17/bin/java -version
+```
+
+两种方法任选一种。看到版本号即可, 无需重启 MCSManager。
+
+### 6.3. 安装多个 Java 版本 (可选)
+
+安装 Java 17 和 Java 21 后, 它们分别位于:
+
+```text
+/data/java/jdk-17/bin/java
+/data/java/jdk-21/bin/java
+```
+
+它们互不冲突。可以继续安装其他兼容版本, 只需使用不同的安装目录。
+
+如果希望直接输入 java 而不必填写完整路径, 在容器终端执行:
+
+```bash
+ln -sfn jdk-17 /data/java/default
+java -version
+```
+
+这会将 Java 17 设为默认版本。希望改为 Java 21 时, 将第一行的 jdk-17 换成 jdk-21 后重新执行。已经运行的游戏不会立即改变 Java 版本, 需正常停止后再启动。
+
+推荐给每个游戏实例填写具体的 Java 路径, 这样切换默认版本也不会影响其他实例。
+
+Java 安装目录 /data/java 属于持久化存储卷。保留原来的 /data 卷, 重建容器后已安装的 Java 也会保留。不要在容器内用 apt 安装 Java 后期望其能自动随卷保存。
+
+## 第 7 步: 创建 Minecraft / Spigot 实例 (按需)
+
+先根据所用服务端的版本选择并安装合适的 Java。
+
+1. 登录 Skyski Console, 点击 MCSManager 卡片进入面板, 进入实例管理, 创建普通进程实例。
+2. 选择自动生成的本地节点, 设置实例名称, 例如 Minecraft。
+3. 在实例的文件管理中上传你的服务端文件, 例如 server.jar。
+4. 在实例设置的启动命令中填写:
+
+```bash
+/data/java/jdk-21/bin/java -Xms512M -Xmx2G -jar server.jar nogui
+```
+
+这条命令以 Java 21 为例。若游戏要求其他 Java 版本, 将 Java 路径改成已安装的实际路径; server.jar 改成你的实际服务端文件名。2G 是示例最大堆内存, 请根据服务器可用内存调整。停止命令填写 stop。
+
+按照游戏服务端的许可和 EULA 要求完成首次初始化。点击启动, 在终端中查看服务端是否正常完成启动。
+
+正式部署完成后使用 Host 网络, 不需要也不应在 Docker 界面添加端口映射。游戏服务使用宿主机的实际监听端口, 例如 TCP 25565。游戏的 server-ip 通常留空, 端口不得与宿主机其他服务冲突。按需要在防火墙、路由器及云安全组允许玩家访问游戏端口, 仅开放游戏需要的端口。不要开放 23333、24444 或 Console 的内部端口。
+
+玩家连接地址使用服务器 IP 和实际游戏端口, 而不是管理页面的 23333 端口。只开放实际需要的游戏端口, 不对外开放管理端口。公网访问另需考虑防火墙、路由及安全设置。
+
+## 第 8 步: 日常使用与备份
+
+在 Docker 管理界面, 点击 MCSManager 容器可以查看运行状态和日志。启动和停止容器与启动和停止游戏实例不同。
+
+关闭容器前, 先在 MCSManager 网页内正常停止所有游戏, 确认游戏保存完成, 再点击 Docker 的停止按钮。若使用 Debian 终端:
+
+```bash
+docker stop -t 30 MCSManager
+```
+
+重新启动已创建的容器:
+
+```bash
+docker start MCSManager
+```
+
+不要随意点击删除存储卷、清除数据或重置配置。重新安装容器时, 继续使用原 mcsm-data 卷。不同版本升级前先备份, 不使用官方在线更新替换本适配版。
+
+### 8.1. 备份 (建议)
+
+如果管理界面提供存储卷备份功能, 在正常停止所有实例和容器后, 备份 mcsm-data 卷或挂载至 /data 的实际服务器文件夹。不要仅备份镜像; 镜像本身不含你的账号和游戏数据。
+
+使用命名卷 mcsm-data 时, 也可在 Debian 服务器的管理员终端执行:
+
+```bash
+sudo install -d -m 0700 /var/backups/skyski-mcsm
+BACKUP="mcsm-data-$(date +%Y%m%d-%H%M%S).tar.gz"
+sudo docker run --rm --user 0:0 --entrypoint tar \
+  -v mcsm-data:/data:ro \
+  -v /var/backups/skyski-mcsm:/backup \
+  skyskitown/mcsmanager:v10.22.2-skyski \
+  -czf "/backup/$BACKUP" -C /data .
+sudo chmod 600 "/var/backups/skyski-mcsm/$BACKUP"
+sudo sha256sum "/var/backups/skyski-mcsm/$BACKUP"
+```
+
+备份文件位于 /var/backups/skyski-mcsm, 文件名包含时间, 不会覆盖正常情况下的上一次备份。将备份另存至安全磁盘, 不要公开备份内容。以上备份命令只适用于名为 mcsm-data 的命名卷; 如果使用文件夹挂载, 应备份实际文件夹。
+
+备份完成后再启动容器。恢复时应先在新卷中解包检查, 保留原卷以便回退, 不在容器运行中覆盖数据。正式部署还必须定期备份 Console 自身数据、.env、OIDC 签名密钥及 Nginx 配置, 并妥善保存 MCSManager 容器环境变量中的网关和分片密钥。
+
+## 第 9 步: 常见问题
+
+| 遇到的问题 | 怎么处理 |
+| --- | --- |
+| 镜像列表里没有 MCSManager | 确认导入的是 all-in-one 镜像文件, 不是源码压缩包 |
+| 容器启动后立即停止 | 打开容器日志, 检查 /data 是否有读写权限; 不修改默认启动命令 |
+| 网页打不开 | 正式部署应从 Console HTTPS 网址进入, 检查第 5 步的域名、Nginx、容器状态和鉴权; 仅初始化时检查临时 IP 或 SSH 隧道 |
+| 管理员初始化失败 | 按页面密码规则设置密码, 重新查看错误提示 |
+| 节点未连接 | 查看容器日志, 不对外映射 24444, 不随意重置节点密钥 |
+| java: not found | 本镜像没有预装 Java; 按第 6 步安装, 使用绝对路径或设置默认版本 |
+| 游戏启动失败 | 核对 Java 版本、启动命令、实际 jar 文件名和内存 |
+| 玩家连不上游戏 | 检查游戏是否启动、实际 Host 网络监听端口及防火墙设置 |
+| 重建容器后要求重新初始化 | 可能选错了存储卷; 停止容器, 找回原卷, 不要删除旧数据 |
+
+### 9.1. 首次初始化时的临时 SSH 隧道 (仅必要时)
+
+仅在第 3、4 步需要访问绑定在服务器本机的临时初始化页面, 而自己的电脑无法直接访问时使用。若服务器位于公网或不可信网络, 初始化时将管理端口绑定到 127.0.0.1, 而不是直接对外开放。正式接入 Console 后, SSH 隧道不是登录方式, 不得用于绕过 Console 鉴权。
+
+前提: Debian 服务器已经启用 SSH 服务, 你的电脑能够连接该 SSH 服务, 并且你有服务器登录账户。SSH 登录用户名不是 MCSManager 管理员用户名。
+
+例如服务器地址为 192.168.1.100, Debian 登录用户名为 kevin。在你自己的 Windows 电脑上打开 PowerShell 或终端, 输入:
+
+```bash
+ssh -N -L 23333:127.0.0.1:23333 kevin@192.168.1.100
+```
+
+把 kevin 换成自己的 Debian 登录用户名, 把 192.168.1.100 换成实际服务器地址。首次连接应核对服务器 SSH 主机指纹, 再确认连接, 按要求输入登录密码或使用 SSH 密钥。若 SSH 使用其他端口, 按实际情况增加 -p 参数。
+
+这条命令的意思是: 让你的电脑把本机 23333 端口的浏览器请求, 通过加密 SSH 连接转交给服务器本机的 23333 端口。-N 表示不打开远程命令窗口, -L 表示本地端口转发。
+
+建立连接后, 终端可能没有任何输出, 这是正常的。保持终端窗口打开, 在自己电脑的浏览器访问 http://127.0.0.1:23333/ 。关闭终端或按 Ctrl+C 即结束隧道。
+
+如果自己电脑的 23333 端口被占用, 可以把 -L 后面第一个 23333 改为 23334, 然后浏览器访问 http://127.0.0.1:23334/ 。后面的服务器端口保持 23333。
+
+可信局域网内的临时初始化可跳过本节。完成第 5 步后, 关闭 SSH 隧道, 今后统一使用 Console 登录。
 
 ## 项目信息
 

@@ -93,7 +93,7 @@ jobs:
 
           Linux x86-64 一体化 Docker 镜像。Web 10.22.2 / Daemon 4.19.4，首次启动自动初始化并连接节点，无需 Compose 或手动初始化配置。不预装 Java，使用者自行安装所需运行时。
 
-          下载 all-in-one 镜像及三个完整性/来源文件，执行 SHA-256 校验后导入镜像。在 Docker 管理界面创建容器，使用 Bridge 网络、TCP 23333、持久化卷 /data、默认启动命令和非特权模式。仅限可信管理网络访问，首次访问创建管理员。
+          下载 all-in-one 镜像及三个完整性/来源文件，执行 SHA-256 校验后导入镜像。在 Docker 管理界面创建容器，使用 Bridge 网络、TCP 23333、持久化卷 /data、默认启动命令和非特权模式。仅限可信管理网络访问，首次访问创建管理员仅用于初始化；必须按 README 接入 Skyski Console 统一鉴权后才算正式部署完成。
 
           [Debian 一体化 Docker 部署与 Java 手动安装教程](https://github.com/SkyskiTown/MCSManager/blob/master/README.md)
 
