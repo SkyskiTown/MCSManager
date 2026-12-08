@@ -7,6 +7,7 @@ import argparse
 import getpass
 import hashlib
 import http.cookiejar
+import http.client
 import json
 import os
 import re
@@ -31,7 +32,7 @@ FILES = (ARCHIVE, "ALL-IN-ONE-SHA256SUMS.txt", "ALL-IN-ONE-SOURCE.txt", "ALL-IN-
 ENV_KEYS = ("CONSOLE_DOMAIN", "CONSOLE_PROXY_KEY", "CONSOLE_OIDC_CLIENTS",
             "SKYSKI_EMAIL_GATEWAY_KEY", "SKYSKI_FOXEL_GATEWAY_KEY", "SKYSKI_FOXEL_GATEWAY_HOST",
             "SKYSKI_MCSM_GATEWAY_KEY", "SKYSKI_MCSM_GATEWAY_HOST",
-            "SKYSKI_MCSM_SOCKET_ENABLED", "SKYSKI_MCSM_FILES_ENABLED")
+            "SKYSKI_MCSM_SOCKET_ENABLED", "SKYSKI_MCSM_FILES_ENABLED", "SKYSKI_STRICT_DIRECT_ACCESS")
 NAME = "MCSManager"
 VOLUME = "mcsm-data"
 INIT = "MCSManager-init"
@@ -173,7 +174,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
-def verify_public_entry(host, issuer, ca_cert=None):
+def verify_public_entry(host, issuer, ca_cert=None, strict=False):
     # Nginx reload is asynchronous. Confirm both exact redirect hops without
     # trusting arbitrary destinations or accepting a bare HTTP 200 as SSO.
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),
@@ -190,6 +191,13 @@ def verify_public_entry(host, issuer, ca_cert=None):
                 return e.headers.get("Location")
             finally:
                 e.close()
+    if strict:
+        for path in ("/","/_skyski/start","/api/auth/"):
+            try:
+                with opener.open("https://"+host+path,timeout=10):return False
+            except http.client.RemoteDisconnected:continue
+            except (OSError,urllib.error.URLError):return False
+        return True
     start="https://"+host+"/_skyski/start"
     if redirect("https://"+host+"/",(302,303))!=start:
         return False
@@ -201,13 +209,25 @@ def verify_public_entry(host, issuer, ca_cert=None):
             and parts.path=="/enter" and parts.query.startswith("state=")
             and not parts.fragment)
 
-def verify_managed_admin(api, host):
+def verify_managed_admin(api, host, strict=False):
     # Use the authenticated installer session for a real OIDC flow; no bypass,
     # no local password login, no separate seeded application session.
     origin="https://"+host
-    with api.opener.open(origin+"/_skyski/start",timeout=20) as r:
-        if r.geturl()!=origin+"/":
-            return False
+    if strict:
+        def exchange(step,body):
+            req=urllib.request.Request(origin+"/_skyski/provision/"+step,
+                data=json.dumps(body).encode(),headers={"Content-Type":"application/json","Origin":api.origin,"X-Skyski-Request":"1"})
+            with api.opener.open(req,timeout=20) as r:
+                require(r.geturl()==req.full_url and r.status==200,"服务凭证交换失败。")
+                return json.load(r)
+        prepared=exchange("prepare",{})
+        ticket=api.request("/api/provision/ticket",{"host":host,"state":prepared["state"]})
+        require(exchange("redeem",{"code":ticket["code"]}).get("ok") is True,"服务凭证兑换失败。")
+        with api.opener.open(origin+"/",timeout=20) as r:
+            if r.geturl()!=origin+"/" or r.status!=200:return False
+    else:
+        with api.opener.open(origin+"/_skyski/start",timeout=20) as r:
+            if r.geturl()!=origin+"/":return False
     with api.opener.open(origin+"/api/auth/sso/authorize",timeout=30) as r:
         if r.status!=200 or not r.geturl().startswith(origin+"/"):
             return False
@@ -217,7 +237,7 @@ def verify_managed_admin(api, host):
         user=json.load(r)
     return user.get("status")==200 and user.get("data",{}).get("userName")=="admin"
 
-def render(directory, services, env, cert, key):
+def render(directory, services, env, cert, key, certificates=None):
     # Run existing checked-out generator inside the installed Console's Python
     # environment. Do not install extra Python dependencies on the host.
     code = """import json,sys
@@ -232,10 +252,10 @@ foxel_gateway_host=e.get('SKYSKI_FOXEL_GATEWAY_HOST',''),
 mcsm_gateway_key=e.get('SKYSKI_MCSM_GATEWAY_KEY',''),
 mcsm_gateway_host=e.get('SKYSKI_MCSM_GATEWAY_HOST',''),
 mcsm_socket_enabled=e.get('SKYSKI_MCSM_SOCKET_ENABLED')=='1',
-mcsm_files_enabled=e.get('SKYSKI_MCSM_FILES_ENABLED')=='1'),end='')
+mcsm_files_enabled=e.get('SKYSKI_MCSM_FILES_ENABLED')=='1',**({'strict_direct_access':True,'certificates':p['certificates']} if e.get('SKYSKI_STRICT_DIRECT_ACCESS')=='1' else {})),end='')
 """
     payload = dict(source=(directory/"deploy/render_nginx.py").read_text(),
-                   services=services,env=env,cert=cert,key=key)
+                   services=services,env=env,cert=cert,key=key,certificates=certificates)
     return compose(directory,"exec","-T","console","python","-c",code,data=json.dumps(payload)).stdout
 
 def preflight(directory, service_file, nginx_file):
@@ -274,16 +294,28 @@ def preflight(directory, service_file, nginx_file):
         values = set(re.findall(pattern,nginx,re.M))
         require(len(values)==1,"无法识别唯一证书路径; 不覆盖自定义 Nginx。")
         return values.pop()
-    cert=unique(r"^\s*ssl_certificate\s+(/[A-Za-z0-9_./-]+);")
-    key=unique(r"^\s*ssl_certificate_key\s+(/[A-Za-z0-9_./-]+);")
-    require(Path(cert).is_file() and Path(key).is_file(),"证书文件不存在。")
-    require(render(directory,services,env,cert,key)==nginx,
+    strict=env.get("SKYSKI_STRICT_DIRECT_ACCESS")=="1"
+    certificates=None
+    if strict:
+        certificates={}
+        for match in re.finditer(r"(?m)^server \{\n\s*listen [^\n]+;\n\s*ssl_certificate (/[A-Za-z0-9_./-]+);\n\s*ssl_certificate_key (/[A-Za-z0-9_./-]+);\n[^\n]+\n[^\n]+\n\s*server_name ([a-z0-9.-]+);",nginx):
+            crt,priv,host=match.groups()
+            require(host not in certificates,"证书域名重复。")
+            certificates[host]=[crt,priv]
+        central="console."+env["CONSOLE_DOMAIN"]
+        require(set(certificates)=={central,*services},"无法识别独立域名证书配置。")
+        cert,key=certificates[central]
+    else:
+        cert=unique(r"^\s*ssl_certificate\s+(/[A-Za-z0-9_./-]+);")
+        key=unique(r"^\s*ssl_certificate_key\s+(/[A-Za-z0-9_./-]+);")
+    require(all(Path(p).is_file() for pair in (certificates or {"central":[cert,key]}).values() for p in pair),"证书文件不存在。")
+    require(render(directory,services,env,cert,key,certificates)==nginx,
             "Nginx 现有配置不是当前生成器的原样输出; 为保护其他服务, 已停止。")
     loaded = run(["nginx","-T"])
     require("# configuration file "+str(nginx_file)+":" in loaded.stdout,
             "指定的 Nginx 文件未加载。")
     require("conflicting server name" not in loaded.stderr,"存在重复的 Nginx 域名。")
-    return env, services, nginx, cert, key
+    return env, services, nginx, cert, key, certificates
 
 BIND_CODE = r"""
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
@@ -312,15 +344,24 @@ def deploy(args):
                      or "/opt/Skyski-Console").resolve()
     service_file = (directory/args.services).absolute()
     nginx_file = Path(args.nginx_config).absolute()
-    env,services,old_nginx,cert,key = preflight(directory,service_file,nginx_file)
+    env,services,old_nginx,cert,key,certificates = preflight(directory,service_file,nginx_file)
     domain = env["CONSOLE_DOMAIN"]
     issuer = "https://console."+domain
     host = args.host or input("MCSManager 管理域名 [mcsm."+domain+"]: ").strip() or "mcsm."+domain
     validate_host(domain,host)
     require(host not in services,"该域名已经配置, 不覆盖。")
     require("'" not in (env.get("CONSOLE_OIDC_CLIENTS") or ""),"原 OIDC 配置含特殊引号, 请使用人工迁移方式。")
-    check = run(["openssl","x509","-in",cert,"-noout","-checkhost",host])
-    require("does match certificate" in check.stdout,"现有 HTTPS 证书未覆盖 MCSManager 域名。")
+    strict=env.get("SKYSKI_STRICT_DIRECT_ACCESS")=="1"
+    target_cert,target_key=cert,key
+    if strict:
+        target_cert=str(Path(getattr(args,"cert",None) or input("MCSManager HTTPS 证书路径 [/etc/letsencrypt/live/"+host+"/fullchain.pem]: ").strip() or "/etc/letsencrypt/live/"+host+"/fullchain.pem").absolute())
+        target_key=str(Path(getattr(args,"cert_key",None) or input("MCSManager HTTPS 私钥路径 [/etc/letsencrypt/live/"+host+"/privkey.pem]: ").strip() or "/etc/letsencrypt/live/"+host+"/privkey.pem").absolute())
+        require(all(re.fullmatch(r"/[A-Za-z0-9_./-]+",p) and Path(p).is_file() for p in (target_cert,target_key)),"MCSManager 证书或私钥路径错误。")
+        require(run(["openssl","x509","-in",target_cert,"-noout","-checkend","86400"],allow=True).returncode==0,"MCSManager 证书已过期或不足 24 小时。")
+        require(run(["openssl","x509","-in",target_cert,"-pubkey","-noout"]).stdout.strip()==run(["openssl","pkey","-in",target_key,"-pubout"],data="").stdout.strip(),"MCSManager 证书与私钥不匹配。")
+        certificates={**certificates,host:[target_cert,target_key]}
+    check = run(["openssl","x509","-in",target_cert,"-noout","-checkhost",host])
+    require("does match certificate" in check.stdout,"HTTPS 证书未覆盖 MCSManager 域名。")
     clients=json.loads(env.get("CONSOLE_OIDC_CLIENTS") or "{}")
     require(isinstance(clients,dict) and "mcsm" not in clients,"已有 mcsm OIDC 客户端, 不覆盖。")
     print("请先在 DNS 中确认 "+host+" 指向本服务器。")
@@ -361,7 +402,7 @@ def deploy(args):
              "SKYSKI_MCSM_SOCKET_ENABLED":"1","SKYSKI_MCSM_FILES_ENABLED":"1",
              "CONSOLE_OIDC_CLIENTS":json.dumps(clients,separators=(",",":"))}
     new_services={**services,host:"127.0.0.1:23333"}
-    candidate=render(directory,new_services,updated,cert,key)
+    candidate=render(directory,new_services,updated,cert,key,certificates)
     env_file=directory/".env"
     old_env=env_file.read_text()
     old_services=service_file.read_text()
@@ -430,16 +471,18 @@ def deploy(args):
         require(any(s["host"]==host for s in api.request("/api/me")["services"]),"服务未出现在管理员工作台。")
         # systemctl reload returns before the new worker configuration is active.
         # Allow bounded retries for propagation, but never accept a missing redirect.
-        wait_for(lambda:verify_public_entry(host,issuer,ca_cert),
-                 "HTTPS 代理未就绪或未登录访问未正确跳转至 Console。",60)
-        print("PASS 未登录访问通过两段跳转进入 Console。")
-        require(verify_managed_admin(api,host),"实际 Console SSO 管理员登录验收失败。")
+        wait_for(lambda:verify_public_entry(host,issuer,ca_cert,strict),
+                 "HTTPS 代理未就绪或未认证访问行为不正确。",60)
+        print("PASS 未登录访问直接断开连接。" if strict else "PASS 未登录访问通过两段跳转进入 Console。")
+        require(verify_managed_admin(api,host,strict),"实际 Console SSO 管理员登录验收失败。")
         print("PASS 实际 Console SSO 管理员登录。")
         try:
             api.request("/api/logout",{})
         except (DeployError,OSError):
             print("请在 Console 中检查并退出本次安装会话。")
-        print("部署完成。请通过 "+issuer+" 登录并点击 MCSManager, 完成浏览器验收。")
+        if strict:
+            require(verify_public_entry(host,issuer,ca_cert,True),"退出后的匿名访问检查失败。")
+        print("部署完成。请通过 "+issuer+" 登录"+("后直接访问 https://"+host if strict else "并点击 MCSManager")+", 完成浏览器验收。")
         print("镜像未预装 Java。按 README 手动安装所需版本。")
         print("本地恢复资料仅保存在 root 私密目录: "+str(backup))
     except BaseException:
@@ -469,6 +512,8 @@ def main():
     p=argparse.ArgumentParser(description="Skyski Console + MCSManager 一体化首次部署")
     p.add_argument("--console-dir",help="已部署的 Console 项目目录")
     p.add_argument("--host",help="MCSManager 管理域名")
+    p.add_argument("--cert",help="严格模式下 MCSManager 独立证书 PEM 路径")
+    p.add_argument("--cert-key",help="严格模式下 MCSManager 独立私钥 PEM 路径")
     p.add_argument("--services",default="deploy/services.local.json",help="原服务列表 (相对 Console 目录)")
     p.add_argument("--nginx-config",default="/etc/nginx/conf.d/skyski-console.conf")
     p.add_argument("--bundle",help="已下载并经可信来源核对的四个一体化发行文件所在目录")
